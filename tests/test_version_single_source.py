@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import tomllib
 from importlib.metadata import version
 from pathlib import Path
 
@@ -13,6 +14,15 @@ def test_version_matches_distribution_metadata():
     # The package __version__ must equal the installed distribution version, so
     # pyproject.toml is the single source of truth.
     assert weightedcluster.__version__ == version("pyweightedcluster")
+
+
+def test_installed_version_matches_this_checkout():
+    project = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    expected = tomllib.loads(project.read_text(encoding="utf-8"))["project"]["version"]
+    assert version("pyweightedcluster") == expected, (
+        "Refresh this checkout's installation with the project environment; "
+        "runtime/installed metadata can agree while both are stale."
+    )
 
 
 def test_version_is_derived_not_hardcoded():

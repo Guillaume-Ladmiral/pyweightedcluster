@@ -31,6 +31,9 @@ Makefile text eol=lf
 # its exact bytes are protected by a SHA-256 contract in the test suite.
 archive/audits/2026/AUDIT_REPORT_2026-08-27_WHOLE_CODEBASE_READONLY.md whitespace=-trailing-space
 
+# The byte-hashed November inventory uses CRLF record terminators.
+docs/maintainers/WHOLE_CODEBASE_AUDIT_2026_11_28_COVERAGE.csv -text whitespace=trailing-space,space-before-tab,cr-at-eol
+
 # Historical Windows command files retain their native convention.
 *.bat text eol=crlf
 *.cmd text eol=crlf

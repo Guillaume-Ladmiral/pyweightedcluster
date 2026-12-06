@@ -9,6 +9,9 @@ import numpy as np
 from ._parallel import resolve_n_jobs
 from ._validation import validate_integer_control, validate_kvals
 
+# Criteria the CLARA selection minimizes; every other criterion is maximized.
+MINIMIZED_SEQCLARA_CRITERIA = frozenset(("distance", "db", "xb", "hc"))
+
 
 def _require_boolean(value: object, *, name: str) -> bool:
     if not isinstance(value, (bool, np.bool_)):
@@ -48,15 +51,18 @@ def stability_metrics(
         ab = float(np.sum(choose2(np.sum(tab, axis=1))))
         ac = float(np.sum(choose2(np.sum(tab, axis=0))))
         total = float(np.sum(choose2(np.asarray([np.sum(tab)]))))
-        expected = (ab * ac / total) if total != 0 else float("nan")
-        denom = ((ab + ac) / 2.0) - expected
-        ari = (a - expected) / denom if denom != 0 else 1.0
-        n11 = float(np.sum(tab**2))
-        n01 = float(np.sum(np.sum(tab, axis=0) ** 2))
-        n10 = float(np.sum(np.sum(tab, axis=1) ** 2))
-        jc_denom = n01 + n10 - n11
-        jc = n11 / jc_denom if jc_denom != 0 else 1.0
-        return float(ari), float(jc)
+        # IEEE division as in R's adjustedRandIndex and jaccardCoef: a zero
+        # denominator gives NaN (0/0) or an infinity, never 1 (2026-11-22
+        # integrated audit, L24).
+        with np.errstate(divide="ignore", invalid="ignore"):
+            expected = float(np.float64(ab * ac) / np.float64(total))
+            denom = ((ab + ac) / 2.0) - expected
+            ari = float(np.float64(a - expected) / np.float64(denom))
+            n11 = float(np.sum(tab**2))
+            n01 = float(np.sum(np.sum(tab, axis=0) ** 2))
+            n10 = float(np.sum(np.sum(tab, axis=1) ** 2))
+            jc = float(np.float64(n11) / np.float64(n01 + n10 - n11))
+        return ari, jc
 
     best = np.asarray(best_clustering)
     n_obs = int(best.shape[0])
@@ -87,9 +93,14 @@ def stability_metrics(
                     )
         rows.append(_scores(table))
     arimatrix = np.asarray(rows, dtype=float).reshape((-1, 2))
+
+    def _count_at_least(values: np.ndarray) -> float | int:
+        # R: sum(arimatrix[, j] >= 0.8) is NA as soon as one value is NaN.
+        return float("nan") if np.any(np.isnan(values)) else int(np.sum(values >= 0.8))
+
     return {
-        "ARI>0.8": int(np.sum(arimatrix[:, 0] >= 0.8)),
-        "JC>0.8": int(np.sum(arimatrix[:, 1] >= 0.8)),
+        "ARI>0.8": _count_at_least(arimatrix[:, 0]),
+        "JC>0.8": _count_at_least(arimatrix[:, 1]),
         "ARImean": float(np.mean(arimatrix[:, 0])),
         "JCmean": float(np.mean(arimatrix[:, 1])),
         "arimatrix": arimatrix,
@@ -110,7 +121,6 @@ def build_seqclararange_context(
     m: float,
     dlambda: Optional[float],
     eta: Optional[np.ndarray],
-    pam_n_init: int,
     parallel: bool,
     n_jobs: Optional[int],
     progressbar: bool,
@@ -149,9 +159,6 @@ def build_seqclararange_context(
     progressbar_value = _require_boolean(progressbar, name="progressbar")
     keep_diss_value = _require_boolean(keep_diss, name="keep_diss")
     export_membership_value = _require_boolean(export_membership, name="export_membership")
-    pam_n_init_int = validate_integer_control(pam_n_init, name="pam_n_init")
-    if pam_n_init_int < 1:
-        raise ValueError("pam_n_init must be at least one")
     if n_jobs is not None:
         resolve_n_jobs(n_jobs)
     replay_array = None
@@ -194,7 +201,12 @@ def build_seqclararange_context(
     if method_l == "hncdd" and dnoise is None:
         raise ValueError("HNCdd requires dnoise")
     m_value = _finite_real(m, name="m")
-    if method_l in ("fuzzy", "noise", "hncdd", "pcmdd") and m_value <= 1.0:
+    if method_l == "hncdd":
+        # R's wfcmdd sets m <- 1 for HNCdd whatever m is passed, and fcmdd
+        # follows it; the CLARA branch now agrees (2026-11-22 audit, L25). The
+        # hard memberships make every criterion independent of m.
+        m_value = 1.0
+    elif method_l in ("fuzzy", "noise", "pcmdd") and m_value <= 1.0:
         raise ValueError("m must be a finite number greater than 1")
     eta_value = eta
     if method_l == "pcmdd" and eta is not None:
@@ -241,24 +253,25 @@ def build_seqclararange_context(
                 raise ValueError("each replay_initial_memberships entry must contain R plans")
             replay_memberships[k] = iteration_plans
     dist_cfg = validate_seqdist_args_fn(seqdist_args, default_method="LCS")
+    # R's norm vocabulary reaches the adapter unchanged: "none" or R "maxlength"
+    # ("length" is its alias). The former 1/T scale of "maxlength" ignored indel
+    # and substitution costs (2026-11-22 integrated audit, M1).
     norm_value = str(dist_cfg["norm"])
-    if norm_value not in {"none", "length", "maxlength"}:
-        raise ValueError("seqdist_args['norm'] must be one of none, length, or maxlength")
-    normalize_distances = norm_value == "length"
-    distance_scale = (
-        1.0 / float(X.shape[1]) if norm_value == "maxlength" and X.shape[1] > 0 else 1.0
-    )
+    # TraMineR deletes the void padding of variable-length sequences before any
+    # distance; the code matrix alone would compare it as a state (audit H1).
+    void_code = None if sequence_object is None else sequence_object.void_code
     metric = str(dist_cfg["metric"])
-    indel = float(dist_cfg["indel"])
+    indel = dist_cfg["indel"]
     substitution_costs = dist_cfg["substitution_costs"]
     timecost = dist_cfg["timecost"]
-    D_full = distance_scale * sequences_distance_fn(
+    D_full = sequences_distance_fn(
         Xagg,
         metric=metric,
-        normalize=normalize_distances,
         indel=indel,
         substitution_costs=substitution_costs,
         timecost=timecost,
+        norm=norm_value,
+        void=void_code,
     )
     return {
         "X": X,
@@ -273,7 +286,6 @@ def build_seqclararange_context(
         "m": m_value,
         "dlambda": dlambda_value,
         "eta": eta_value,
-        "pam_n_init": pam_n_init_int,
         "parallel": parallel_value,
         "n_jobs": n_jobs,
         "progressbar": progressbar_value,
@@ -290,8 +302,8 @@ def build_seqclararange_context(
         "indel": indel,
         "substitution_costs": substitution_costs,
         "timecost": timecost,
-        "normalize_distances": normalize_distances,
-        "distance_scale": distance_scale,
+        "distance_norm": norm_value,
+        "void_code": void_code,
         "D_full": D_full,
         "n_obs": n_obs,
         "agg_weights": np.asarray(ac["aggWeights"], dtype=float),
@@ -321,14 +333,13 @@ def run_seqclara_iterations_for_k(
     probs = np.asarray(context["probs"], dtype=float)
     analysis_weights = np.asarray(context["agg_weights"], dtype=float)
     metric = str(context["metric"])
-    indel = float(context["indel"])
+    indel = context["indel"]
     substitution_costs = context["substitution_costs"]
     timecost = context["timecost"]
-    normalize_distances = bool(context["normalize_distances"])
-    distance_scale = float(context["distance_scale"])
+    distance_norm = str(context["distance_norm"])
+    void_code = context.get("void_code")
     D_full = np.asarray(context["D_full"], dtype=float)
     method_l = str(context["method_l"])
-    pam_n_init = int(context["pam_n_init"])
     sample_size = int(context["sample_size"])
     base_seed = int(context["base_seed"])
     m = float(context["m"])
@@ -362,14 +373,21 @@ def run_seqclara_iterations_for_k(
             min_unique=int(k),
             sampled_idx=sampled_replay,
         )
-        Ds = distance_scale * sequences_distance_fn(
-            Xs,
-            metric=metric,
-            normalize=normalize_distances,
-            indel=indel,
-            substitution_costs=substitution_costs,
-            timecost=timecost,
-        )
+        # A square matrix loses the direction of asymmetric costs. Default
+        # Hamming and LCS costs are symmetric and independent of the sample.
+        reuse_square = metric in {"hamming", "lcs"} and substitution_costs is None
+        if reuse_square:
+            Ds = D_full[np.ix_(idx_global, idx_global)]
+        else:
+            Ds = sequences_distance_fn(
+                Xs,
+                metric=metric,
+                indel=indel,
+                substitution_costs=substitution_costs,
+                timecost=timecost,
+                norm=distance_norm,
+                void=void_code,
+            )
         memb_full = None
         memb_full_all = None
         dnoise_eff = None
@@ -391,7 +409,6 @@ def run_seqclara_iterations_for_k(
                 Ds,
                 int(k),
                 sample_weights,
-                pam_n_init,
                 seed_run,
                 Xagg,
                 Xs,
@@ -401,8 +418,9 @@ def run_seqclara_iterations_for_k(
                 substitution_costs,
                 timecost,
                 (None if crisp_init is None else np.asarray(crisp_init).reshape(-1)),
-                normalize_distances,
-                distance_scale,
+                full_distances=D_full if reuse_square else None,
+                distance_norm=distance_norm,
+                void_code=void_code,
             )
         elif method_l in fuzzy_methods:
             fuzzy_inits = None
@@ -427,7 +445,6 @@ def run_seqclara_iterations_for_k(
                 int(k),
                 sample_weights,
                 method_l,
-                pam_n_init,
                 seed_run,
                 Xagg,
                 Xs,
@@ -441,8 +458,9 @@ def run_seqclara_iterations_for_k(
                 dlambda,
                 eta,
                 fuzzy_inits,
-                normalize_distances,
-                distance_scale,
+                full_distances=D_full if reuse_square else None,
+                distance_norm=distance_norm,
+                void_code=void_code,
             )
             memb_full = (
                 memb_full_all[:, : int(k)] if method_l in ("noise", "hncdd") else memb_full_all
@@ -533,7 +551,6 @@ def assemble_seqclararange_result_from_cache(
     select_best_run_index_fn: Callable[..., Optional[int]],
     stability_metrics_fn: Callable[[np.ndarray, List[np.ndarray]], Dict[str, float]],
     compute_clara_criteria_fn: Callable[..., Dict[str, float]],
-    sequences_distance_between_fn: Callable[..., np.ndarray],
     wc_cluster_quality_fn: Callable[..., Dict[str, object]],
     wc_fuzzy_quality_fn: Callable[..., Dict[str, object]],
     rows_to_stats_table_fn: Callable[..., Dict[str, List[float]]],
@@ -542,19 +559,12 @@ def assemble_seqclararange_result_from_cache(
     seqclara_fuzzy_methods: Sequence[str],
 ) -> Dict[str, object]:
     """Select the best run per k from a cached CLARA iteration matrix."""
-    Xagg = np.asarray(context["Xagg"])
     ac = context["ac"]
     agg_index = np.asarray(ac["aggIndex"], dtype=int)
     disagg_index = np.asarray(ac["disaggIndex"], dtype=int)
     agg_weights = np.asarray(context["agg_weights"], dtype=float)
     kvals = [int(k) for k in context["kvals"]]
     D_full = np.asarray(context["D_full"], dtype=float)
-    metric = str(context["metric"])
-    indel = float(context["indel"])
-    substitution_costs = context["substitution_costs"]
-    timecost = context["timecost"]
-    normalize_distances = bool(context["normalize_distances"])
-    distance_scale = float(context["distance_scale"])
     keep_diss = bool(context["keep_diss"])
     max_dist = context["max_dist"]
     method_l_global = str(context["method_l"])
@@ -611,15 +621,10 @@ def assemble_seqclararange_result_from_cache(
         )
 
         cq = wc_cluster_quality_fn(D_full, best_labels + 1, weights=agg_weights)
-        report_D_to_m = distance_scale * sequences_distance_between_fn(
-            Xagg,
-            Xagg[best_medoids],
-            metric=metric,
-            normalize=normalize_distances,
-            indel=indel,
-            substitution_costs=substitution_costs,
-            timecost=timecost,
-        )
+        # Assignment already evaluated these same full-to-medoid sequence pairs
+        # with the same costs, direction and normalization. Reuse that result;
+        # a D_full column slice need not agree when costs are asymmetric.
+        report_D_to_m = np.asarray(best_run["distances_to_medoids"], dtype=float)
         best_criteria_vals.update(
             compute_clara_criteria_fn(
                 method_l=method_l_global,
@@ -676,15 +681,7 @@ def assemble_seqclararange_result_from_cache(
                 and float(max_dist) > 0
             )
         ):
-            Dm_aggregated = distance_scale * sequences_distance_between_fn(
-                Xagg,
-                Xagg[best_medoids],
-                metric=metric,
-                normalize=normalize_distances,
-                indel=indel,
-                substitution_costs=substitution_costs,
-                timecost=timecost,
-            )
+            Dm_aggregated = report_D_to_m
 
         rep_matrix = None
         if (
@@ -696,10 +693,13 @@ def assemble_seqclararange_result_from_cache(
         ):
             rep_matrix = 1.0 - (Dm_aggregated[disagg_index] / float(max_dist))
 
-        if primary in ("ams", "pbm"):
-            evol_vals = np.maximum.accumulate(np.asarray(run_primary_vals, dtype=float))
-        else:
+        # R: cummax for the maximized criteria, cummin otherwise. The nine
+        # Python-only maximized criteria used cummin, so the last value was not
+        # the selected objective (2026-11-22 integrated audit, L15).
+        if primary in MINIMIZED_SEQCLARA_CRITERIA:
             evol_vals = np.minimum.accumulate(np.asarray(run_primary_vals, dtype=float))
+        else:
+            evol_vals = np.maximum.accumulate(np.asarray(run_primary_vals, dtype=float))
 
         if method_l_global in seqclara_fuzzy_methods and best_memb_full_all is not None:
             clara_clustering_array = np.asarray(best_memb_full_all, dtype=float)[disagg_index]

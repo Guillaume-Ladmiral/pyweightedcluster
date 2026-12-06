@@ -194,16 +194,20 @@ def test_seqnull_dispatch_defaults_are_the_exact_hard_coded_live_r_models(
         draw["kind"] for draw in markov_explicit["replay_plan"]
     ]
 
+    # R ignores weighted=False for these models (its sequences equal the
+    # weighted userpos ones above); since the 2026-11-22 integrated audit (L30)
+    # Python refuses the ignored value and is run with its default.
+    for model in ("stateindep", "markov"):
+        with pytest.raises(ValueError, match="weighted is ignored"):
+            seqnull(SEQNULL_X, model=model, weighted=False, random_state=1)
     actual_stateindep = seqnull(
         SEQNULL_X,
         model="stateindep",
-        weighted=False,
         replay_plan=stateindep["replay_plan"],
     )
     actual_markov = seqnull(
         SEQNULL_X,
         model="markov",
-        weighted=False,
         replay_plan=markov["replay_plan"],
     )
     np.testing.assert_array_equal(actual_stateindep.astype(str), stateindep["sequences"])
@@ -557,7 +561,11 @@ def test_seqnullcqi_replays_exact_ward_d_partitions_cqis_and_result(r_parity_ses
         np.asarray(actual["seqdata"], dtype=int),
         np.asarray(expected["sequences"], dtype=int),
     )
-    assert list(actual["stats"]) == expected["stats_names"] == list(R_QUALITY_NAMES)
+    # R's ten statistics first; since the 2026-11-22 integrated audit (M19) the
+    # Python-only DB, XB, PBM and Dunn the clustrange reports keep their null
+    # distributions too.
+    assert expected["stats_names"] == list(R_QUALITY_NAMES)
+    assert list(actual["stats"]) == list(R_QUALITY_NAMES) + list(("DB", "XB", "PBM", "Dunn"))
     for stat in R_QUALITY_NAMES:
         np.testing.assert_allclose(
             actual["stats"][stat],
@@ -851,8 +859,11 @@ def test_seqnullcqi_print_and_plot_semantics_match_live_r(r_parity_session):
         "Seqdist arguments: method=OM, norm=none, sm=<4x4>, indel=0.83",
     ]
     assert list(printed.index) == expected["print"]["row_names"]
-    assert list(printed.columns) == expected["print"]["column_names"]
-    np.testing.assert_array_equal(printed.to_numpy(), expected["print"]["table"])
+    # R's ten columns, then the four Python-only statistics whose null
+    # distributions are kept since the 2026-11-22 integrated audit (M19).
+    r_columns = expected["print"]["column_names"]
+    assert list(printed.columns) == list(r_columns) + list(("DB", "XB", "PBM", "Dunn"))
+    np.testing.assert_array_equal(printed[r_columns].to_numpy(), expected["print"]["table"])
 
     line = _seqnullcqi_plot_data(actual, stat="ASW", type="line", quant=0.95, norm=True)
     np.testing.assert_allclose(line["raw_observed"], expected["semantic"]["orig_raw"])
@@ -1176,7 +1187,7 @@ def test_bootclustrange_seqclararange_extracts_medoids_and_permits_source_duplic
             "ordinary-source-fallback",
             None,
             BOOT_SAMPLES_1B[:2],
-            "ordinary-source-fallback",
+            "random",
         ),
     ],
     ids=["default-clustering-to-strata", "explicit-strata-rounding", "unknown-is-ordinary"],
@@ -1202,13 +1213,28 @@ def test_bootclustrange_sampling_routes_replay_exact_source_subsamples(
         seed=97,
     )
     assert expected["error"] is None
+    python_sampling = sampling
+    if sampling == "ordinary-source-fallback":
+        # R draws at random for an unknown value; since the 2026-11-22
+        # integrated audit (L29) Python refuses it and "random" is R's route.
+        with pytest.raises(ValueError, match="sampling must be one of"):
+            bootclustrange(
+                _boot_plain_frame(),
+                BOOT_X,
+                R=int(samples_1b.shape[0]),
+                sample_size=int(samples_1b.shape[1]),
+                seqdist_args={"method": "LCS", "norm": "maxlength"},
+                sampling=sampling,
+                replay_samples=samples_1b - 1,
+            )
+        python_sampling = "random"
     actual = bootclustrange(
         _boot_plain_frame(),
         BOOT_X,
         R=int(samples_1b.shape[0]),
         sample_size=int(samples_1b.shape[1]),
         seqdist_args={"method": "LCS", "norm": "maxlength"},
-        sampling=sampling,
+        sampling=python_sampling,
         strata=strata,
         replay_samples=samples_1b - 1,
     )
@@ -1544,7 +1570,7 @@ def test_bootclustrange_print_and_plot_semantics_match_live_r(
     plt.close(figure)
 
 
-def test_bootclustrange_single_stat_plot_preserves_installed_drop_error(
+def test_bootclustrange_single_stat_plot_improves_on_installed_drop_error(
     r_parity_session,
 ):
     expected = r_parity_session.bootclustrange_complete_contract(
@@ -1567,8 +1593,12 @@ def test_bootclustrange_single_stat_plot_preserves_installed_drop_error(
         sampling="random",
         replay_samples=BOOT_SAMPLES_1B - 1,
     )
-    with pytest.raises(ValueError, match=r"dim\(X\) must have a positive length"):
-        plot_bootclustrange(actual, stat="ASW")
+    # R fails here; since the 2026-11-22 integrated audit (L34) Python plots one
+    # statistic given as a string like a one-element list (declared).
+    import matplotlib.pyplot as plt
+
+    figure = plot_bootclustrange(actual, stat="ASW")[0]
+    plt.close(figure)
 
 
 def _quality_distance() -> np.ndarray:
@@ -2038,7 +2068,8 @@ def test_seqnullcqi_hierarchical_reclustering_preserves_tied_height_cuts_from_li
             distance,
             expected_labels,
         )["stats"]
-        assert set(actual[k]) == set(R_QUALITY_NAMES)
+        # R's ten plus the Python-only four (2026-11-22 integrated audit, M19).
+        assert set(actual[k]) == set(R_QUALITY_NAMES) | set(("DB", "XB", "PBM", "Dunn"))
         np.testing.assert_allclose(
             [actual[k][name] for name in R_QUALITY_NAMES],
             [expected_quality[name] for name in R_QUALITY_NAMES],

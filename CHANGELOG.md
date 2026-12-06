@@ -7,6 +7,250 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-07
+
+A minor release, by the maintainer's decision of 2026-12-07. It works with traminex 0.3.0, whose Python
+sources the import-time commitment records. Since 0.1.1 a parameter was removed (`seqclararange` and
+`seqclararange_family` refuse `pam_n_init` with `TypeError`) and some inputs that 0.1.1 accepted are
+refused, so the minor version moves; the entries below list the changes.
+
+- **Re-pinned to traminex 0.3.0** (`d391c3e4a149916c0c15bf6601d6f760af6286a8`, 2026-12-07; first `02c5ca76`, before
+  traminex completed its 0.3.0 changelog). No file under traminex's
+  package changed since the commitment of 2026-12-06 (`2a66be25`): the inventory (85 files) and the digest
+  stay, and the committed version moves from 0.2.3 to 0.3.0. The README's "Install a release" section names
+  the traminex 0.3.0 and pyweightedcluster 0.2.0 packages.
+- **A later traminex no longer stops the package from importing** (owner approval of 2026-12-06,
+  under the rule that the family follows the latest traminex). Package import still
+  compares the installed traminex with the reviewed commitment. A different distribution version,
+  set of Python sources or source digest now issues `TraminexCompatibilityWarning`, and the
+  installed traminex is used; the environment variable `WEIGHTEDCLUSTER_TRAMINEX_STRICT=1` (or
+  `true`, `yes`, `on`) restores the refusal, raised as `TraminexRevisionMismatch`, a subclass of
+  `TraminexCompatibilityError`. An absent provider, symlinked sources, unreadable or changing files,
+  importable code the commitment does not cover and a malformed commitment are still refused in
+  every mode, and a direct call to `verify_traminex_compatibility()` (the CI and wheel checks, and
+  the module run as a script) still refuses every difference. Only a matching provider is cached; a
+  warned difference is checked again. The strict CI job sets the variable.
+- **Re-pinned to traminex revision `2a66be25`** (2026-12-06, under the owner's rule that the family
+  follows the latest traminex; `DUPLICATES.md`). The revision still reports version 0.2.3 and adds
+  traminex's repairs of 27-28 November 2026: 85 committed files (one added, `_readonly.py`, and 38
+  changed), digest `ffc8acf80593c5ac095d1109a508d01ee5cc2c8cd01a509c9444b60173bb2e80`. The
+  development environment installs the sibling checkout in editable mode again, and package import
+  accepts it while its sources match this commitment. traminex now returns a sequence object's IDs
+  and weights read-only and validates every assignment, so an edit in place such as
+  `seq.weights[0] = 9` raises; the test that used such an edit to show that `wcAggregateCases` keeps
+  the weights it was built from now confirms the refusal and makes a validated replacement instead.
+  None of the 56 compared public calls changed its result.
+- Aggregation and per-cluster quality preserve numeric ordering for adjacent
+  64-bit integer labels above binary64 precision. Bootstrap rejects missing
+  clustering and stratum labels before computing the baseline distance matrix.
+  The private Bayesian bundle reader restores pandas 3 inferred strings on pandas 2.
+- Repaired observed-factor aggregation, real weight sums and retained weights,
+  ordered cluster names, jointly infeasible small bootstrap samples, missing
+  strata, and overlapping native thread-limit contexts. Numeric tree split
+  mappings expose their public statistics. CLARA reuses its full quality
+  matrix for default Hamming and LCS samples and assignments.
+- Qualified Python 3.11 core development and live-R profiles independently of
+  the Python 3.12 Bayesian stack. Reduced builds can omit the native extension.
+
+
+Repairs of the 2026-11-22 integrated whole-codebase audit
+(`docs/maintainers/WHOLE_CODEBASE_FIX_2026_11_22_REPORT.md`; finding identifiers in brackets).
+
+### Fixed
+- **Variable-length sequences are measured as in R** in `seqclararange`, its family and fuzzy variants,
+  and `bootclustrange` [H1]: the void padding of a traminex `STSList` is deleted before every distance
+  instead of being compared as a state, so medoids, partitions and statistics now follow R.
+- **R `maxlength` normalization in the CLARA family equals R** [M1]: OM divides by length × indel (the
+  largest indel for a per-state vector), HAM by length × the largest substitution cost, DHD by its
+  maximum distance, LCS by the longer length. The former `1/L` scale ignored indel and costs.
+- **`clustassoc` chooses the model from the covariate's meaning, not its storage dtype** [H2]: a numeric
+  pandas categorical now uses R's factor model (it used the numeric one); numbers in an object array or a
+  list with `None` use R's numeric model with missing rows dropped (they used the factor model); a date is
+  numeric in the discrepancy terms and categorical in BIC, as R treats a `Date`. A condensed distance vector
+  is accepted as R accepts a `dist` object [L38].
+
+- **`bayes_rarcat` accepts a categorical predictor given as strings, pandas `string` or object values**
+  [H3]: per-level counterfactual frames keep the full level set, so these inputs give the same result as
+  `pd.Categorical`; a failure after sampling now names its stage instead of `sampling_exception`.
+- **Bayesian numerical and bookkeeping repairs** (software repairs under the scientific governance; no
+  prior, envelope, threshold or calibration change): B4 re-checks B3's zero-sum identity with B3's
+  scale-aware tolerance, so small-unit predictors are no longer refused [M21]; duplicate coefficient names
+  are refused before sampling [M22]; credible-interval endpoints use exact cumulative-weight arithmetic
+  [M23]; the dominated-mass warning no longer claims negligible between-component variance [M24];
+  constant-value gates are scale-aware [L46]; string levels "True"/"False" are named as R's `model.matrix`
+  names them [L47]; an interaction-only factor formula is refused with its reason [L53]; a result blocked
+  by the prior-predictive check prints its failure [L55]; result arrays are all read-only and edits are
+  refused [L49]; an unweighted exact tie no longer counts as a weighting difference [L50].
+- **Cluster quality** [M2-M7, L1-L5]: `wcClusterQuality(weights=...)` now weights DB, XB, PBM and Dunn
+  (integer-weight expansion rule); `compute_internal_indices` and `dunn_index` take `weights`; DB is NaN
+  instead of the ideal 0 when no medoid separation is usable; the ASW "cluster weight below one" guard uses
+  R's rounded totals in every backend (ten weights of 0.1 per cluster now give R's ASW 1, not NaN);
+  `wcFuzzyQuality` AMS always uses the weighted silhouette and is NaN, not an error, for one hard cluster;
+  integer labels in an object array are ordered as integers (also in `wcAggregateCases`); joint
+  distance × weight overflow takes the exact path; `wcSilhouetteObs` follows R for negative weights and
+  gives NaN, not `OverflowError`, for an infinite weight; the private kernels share explicit seed and
+  symmetry preconditions. Tied medoid candidates are documented (first in row order) [M3].
+- **Medoids, hierarchy, naming and aggregation** [M8, M9, L6, L8, L10-L13]: flexible-beta linkage breaks
+  exact ties as `cluster::agnes` does; `seqclustname` merges groups that share a medoid label, as R's factor
+  does, instead of raising; `wcCmpCluster` refuses negative or infinite dissimilarities for every method with
+  one message; `embed_then_ward=True` warns that case weights do not shape its hierarchy; `wcAggregateCases`
+  orders keys with R's `C.UTF-8` (ICU) collation; DIANA refuses `maxcluster=2` as R does;
+  `print_clustrange` rounds and formats as R prints (10.425 → 10.43, `Inf`/`NaN`), and `print_kmedoids`
+  spells `Inf`; zero total mass in average/centroid linkage gives fastcluster's message, and so does the
+  Ward update when three zero-mass clusters meet [NEW-3].
+- **CLARA and fuzzy clustering follow R** [M10, M11, L15, L16, L18, L21-L25, L61]: a CLARA draw with
+  fewer distinct cases than `k` stops with R's message instead of returning fewer than `k` medoids that
+  still competed in the selection; `dlambda` adapts the noise distance for NCdd only, so HNCdd keeps its
+  `dnoise` as in R; `evol.diss` is cumulative in each criterion's selection direction, so its last value is
+  the selected objective for the Python-only maximized criteria too; the PCMdd functional includes its
+  `eta` term; the Ward-versus-fanny start choice keeps R's exact ties (permutation-invariant memberships
+  and a functional that does not depend on the column order); `fcmdd(method="NCdd")` without `dnoise` or `dlambda` stops as R
+  does instead of using the mean distance; `wcFuzzyRange(method="PCMdd")` runs several `k` with one
+  `eta` per `k`; `fuzzyseqplot` draws no panel for a group emptied by the threshold, orders panels as R,
+  and accepts `membership_threshold` as an alias of R's `membership_threashold`; a zero-denominator ARI
+  or JC is NaN, as in R; `seqclararange(method="hncdd")` accepts any finite `m`, as `fcmdd` does.
+- **Property trees follow R** [M12, M13, L35-L37, L39, L40]: `wcPropertyClustering` uses `disstree`'s
+  defaults (1000 permutations, `pval=0.01`; one permutation could not stop any split, giving 10 leaves
+  where R gives 2 or 3); `seqpropclust(weights=...)` is honoured for an `STSList` and takes precedence over
+  attached weights, as in `wcAggregateCases`; `dtprune`/`maxcluster` above the leaf count return the tree;
+  `as_seqtree` gives NaN, not `ZeroDivisionError`, for a zero-weight node; state properties are named after
+  the sequence column labels and unnamed `other_prop` columns `V1`, `V2`, ...; `properties="state"` is one
+  name; duplicated property names are refused clearly instead of an `AttributeError`.
+- **Bootstrap, null models and plots** [M14, M15, M17-M20, L26-L28, L31-L34, NEW-2]: overlapping
+  serial `bootclustrange` calls keep their own context (two threads exchanged results or failed); string and
+  fractional cluster labels work and equal an integer recoding; replicates draw until every cluster is
+  present, as R (the former cap of 10 draws failed a rare-cluster design R completes), and impossible
+  designs are refused up front; `plot_seqnullcqi` normalizes by default, as R; DB, XB, PBM and Dunn keep
+  null distributions, so printing and plotting them works; parallel `seqnullcqi` no longer aborts under
+  Numba's workqueue layer; `print_seqnullcqi(digits=0)` keeps integer zeros ("10", not "1"); the ARI box
+  plot works on matplotlib 3.9 and later; `seqnullcqi` accepts an `STSList`; the first task error cancels
+  pending tasks; legend numbers use R's formatting ("12345.68 / 1e+05"); printed bootstrap tables round
+  ties as R 4.x (10.425 to 10.43); `plot_bootclustrange(stat="ASW")` works; an infinite bootstrap
+  statistic gives a NaN standard error without a warning.
+- **Validation, result copies and provider integrity** [L41, L42, L44]: every result's `copy()` is an
+  independent copy of the same class (lists and `additions` were shared; several classes returned a plain
+  `dict`), and `ClustassocResult` no longer aliases the caller's lists; integer controls accept any int
+  exactly (`10**400` raised `OverflowError`) and refuse floats that are not exact integers (`1e300` was
+  accepted); the traminex provider check refuses a sourceless `.pyc` or native extension outside
+  `__pycache__`, which the source commitment does not cover.
+- **Findings of the independent review, distances** [NEW-4, NEW-5, NEW-6, NEW-25, NEW-26]: HAM and DHD in the CLARA family
+  accept a sequence object stored wider than its equal-length sequences again (the void deletion added for H1
+  required a time-varying cost array; R deletes the void and needs equal lengths, with its message otherwise);
+  `method="DHD"` without explicit costs is refused there, since R's default DHD costs are data-fitted per
+  subsample and the adapter silently used unit costs; a non-numeric `indel` such as `"1"`, and a string or
+  Boolean `timecost` or cost matrix, are refused, as R refuses them; `method="OM"` or `"OMSPELL"` without substitution costs is refused there with TraMineR's
+  message "'sm' must be specified", as R's `seqdist` and this package's `bootclustrange` and `seqnullcqi`
+  refuse it (a cost of 2 was silently assumed; pass `"sm": 2` for the former result).
+- **Findings of the independent review, association and Bayesian** [NEW-7 to NEW-10]: no-intercept factor
+  formulas such as `cluster ~ 0 + g + h` are accepted again (the L53 check treated the missing intercept as a
+  missing lower-order term; R and patsy code them full rank); an integer-category categorical covariate with a
+  missing value no longer reports every level empty in `clustassoc`; a deep copy or pickle round trip of a
+  B2 partition result keeps read-only arrays and passes the B4 validator; the bundle's temporary directory
+  stays private (0700) until publication.
+- **Findings of the independent review, numerics and printing** [NEW-11 to NEW-14]: R-style printed
+  columns size the fixed notation by each value's own sign, so `c(-4, 93.6, 0, 1e6)` stays fixed as in R;
+  rounding in printed tables, legends and `seqclustname(perc=True)` labels is R 4's `round` (2032.45 to
+  2032.4, a 0.15% share to 0.1%), neither Python's nor NumPy's; the Python-only XB and PBM indices no
+  longer return `inf` or raise `ZeroDivisionError` for tiny weights, since they do not depend on the
+  weight scale; the ASW "cluster weight below one" guard totals each cluster as R's `sum` does, in a
+  sequential long-double running sum.
+- **Findings of the independent review, robustness and speed** [NEW-15 to NEW-24]: the private medoid
+  kernels refuse non-integer seeds and counts alike in both tiers; the flexible-beta linkage is about ten
+  times faster with an identical result; a host without ICU no longer searches for it on every collation
+  call; the fuzzy functional is as fast as a plain sum (it was twelve times slower at N = 500,000) and
+  still independent of the column order; the bootstrap strata check is an exact maximum flow that accounts
+  for R's random rounding correction, so it refuses every impossible design up front, takes milliseconds
+  for thousands of clusters and no longer raises `RecursionError`; repeated sequence column labels or state
+  labels are refused instead of silently dropping property columns; a repeated `seqclararange` criterion
+  is reported as repeated and never becomes another criterion (`asw, asw` gave `asw, asww`); an explicit
+  `membership_threashold=0` beside the `membership_threshold` alias is refused as a clash.
+- **Private bundle writer** [L48, L51, L52, L54]: refuses identifiers it cannot round-trip before writing,
+  removes its own temporary directory after a failure, inventories nested `manifest.json` files, follows
+  the umask, and round-trips `np.str_("")`.
+
+### Documentation
+- **Two deliberate behaviours declared** [DECL-1, DECL-2]: `dtprune` reports permutation p-values where R's
+  reads a field `disstree` never fills and gives NA; `wcAggregateCases` keeps doubles apart that R merges
+  when equal to 15 significant digits.
+- **Reviewer remarks verified and corrected** [DOC-R1 to DOC-R7]: the comparison tutorial's row comment
+  and speed claims (R1, R2, with slice J); live R's `wcCmpCluster` also rejects `method="ward"`, now said
+  in the README and migration guide (R3); "labels are 1-based" now says `wcKMedoids`/`wcKMedRange` labels are
+  medoid positions such as `[2, 2, 2, 5, 5, 5]`, as in R (R4); the clustassoc vignette's categorical example
+  is no longer collinear and the collinear case is explained (R5); `plot_seqclararange_stability`'s
+  parameters, the `wcFuzzyRange` example import and `wcKMedRange`'s `samplesize` default are documented, and
+  `docs/API_INDEX.md` gains a parameter reference so every public parameter (336 of 50 callables) is
+  documented somewhere public (R6); the bootstrap tutorial's strata heading (R7, with slice J).
+- **Tutorials and guides say what the code does** [M26, M27, L57-L60, L62]: the bootstrap tutorial says a
+  fixed partition is resampled without replacement and no reclustering takes place, and no longer promises
+  stability of the clustering; the fuzzy CLARA vignette says the exported membership has one row per
+  distinct case and shows the mapping back to observations; Ward is labelled O(N²) (nearest-neighbour chain)
+  in the benchmark and the comparison tutorial, whose speed claims and "β=0.625" (agnes's α; β is −0.25)
+  are corrected and whose loops now find `ward.D2`; nine printed headings no longer show a literal `\n`;
+  the architecture module map lists all 44 modules and the extras; the maintainer notes on the HAM comment,
+  fixture retention (excluded from the sdist since 2026-11-08) and seed derivation are corrected.
+- `docs/R_MIGRATION_GUIDE.md` no longer says every symmetric matrix ports with identical numbers (R's matrix
+  and `dist` paths differ with a zero weight) [L9], and declares that R returns one `$ASW` matrix where Python
+  returns two dictionaries [L14].
+- The Bayesian vignette, `docs/API_INDEX.md` and the `bayes_rarcat` docstring state that aligning the
+  unlabelled dissimilarity rows with `data` is the caller's obligation [M25], that coefficient summaries are
+  on the standardized-predictor scale and that `counterfactual_steps` are half-widths [L56], and that
+  bundle publication guarantees atomic visibility, not durability [L52].
+- `docs/R_MIGRATION_GUIDE.md` declares that the PCMdd functional is the full objective R fails to compute
+  [L16], and that `fcmdd` keeps the first of two exactly tied medoid candidates where R's BLAS rounding
+  can pick either [NEW-1]; the audit's unexplained 12-case CLARA medoid difference is explained: R and
+  Python drew different subsamples, and replaying R's draw gives R's medoids [OBS-1].
+- `docs/R_MIGRATION_GUIDE.md`, `docs/vignettes/clustassoc.qmd` and the parity ledger now say that
+  `plot_clustassoc` labels `Unaccounted` and `Remaining` with R's own titles, repairing R's blank labels [L45].
+
+### Changed
+- **Parity comparators match non-finite values exactly** [M28]: in the phase-0 parity script and the
+  cmpcluster/phase-0 parity tests, NaN matches only NaN and an infinity only the same infinity, and a
+  statistic missing on either side fails (any two non-finite values used to match, and `.get(key, nan)` let
+  a statistic missing on both sides pass). Re-running the parity tests exposed no new mismatch.
+- **CI runs the full suite under each backend tier** [L63]: the pure and Numba tiers keep their tier for the
+  full suite instead of restoring the other tiers' dependencies. The workflow parses as YAML locally; hosted
+  CI has not been run.
+- **`seqdist_args` norm `"length"` now means R `maxlength` in every workflow** [M1], as traminex's
+  R-facing `seqdist` defines it and as `bootclustrange` already used it; in the CLARA family it had meant
+  a low-level form (for LCS, half of R's maxlength).
+- **Clear refusals in the CLARA family's `seqdist_args`** [L20, L43]: R's norms `gmean`, `maxdist`,
+  `YujianBo` and `auto` and named cost methods (`"TRATE"`, `"CONSTANT"`) fail with messages naming the
+  accepted forms (formerly "could not convert string to float"); a Boolean `indel` is refused; OM accepts a
+  per-state indel vector, as TraMineR does. The narrower vocabulary is declared in
+  `docs/R_MIGRATION_GUIDE.md`.
+- **`seqclararange` matches `criteria` and `method` as R's `pmatch` does** [L19]: case-sensitively
+  (`"Crisp"` and `"Distance"` are refused, as in R), with R's unique prefixes (`"p"`, `"pb"` select PBM,
+  `"a"` AMS) and duplicated criteria refused; R's choices are matched before the Python-only ones.
+- **`bootclustrange(compute_baseline=...)`** [M16]: the Python-only full-data baseline (one N x N distance
+  matrix) can be skipped with `compute_baseline=False`; the default keeps it, and its quadratic cost is
+  documented.
+- **Re-pinned to traminex revision `5ecc8d89`** (2026-11-23, the owner's instruction to adapt to the
+  current traminex; `DUPLICATES.md`). The revision still reports version 0.2.3 but carries the repairs
+  made after the 0.2.3 release: 84 committed files (one added, 46 changed), digest
+  `0c59a4fc427960386fda65671f9e3472d5b4b1755622da1dae9ffe66c1a43a35`. The development checkout therefore
+  needs the sibling at that revision; no published traminex package contains it. Through this package,
+  a date predictor's levels in a property tree are now labelled with their dates, as R labels them
+  (formerly nanosecond counts; `tests/test_traminex_5ecc8d89_consumer_contracts.py`), and permutation and
+  weight sums follow R's long-double arithmetic to the last bit. traminex now refuses duplicate sequence
+  IDs, as R refuses duplicate `row.names`, so `fuzzyseqplot` names the rows it repeats once per cluster as
+  R's row selection does (`p1`, `p1.1`), which also shows in index-plot labels.
+- **The traminex verifier accepts traminex's own native accelerator again** (regression of the L44 repair,
+  found when verifying it on 2026-11-23): `traminex._pb_kernels`, which traminex's published compiled
+  wheel and native builds install at the package root, is accepted there unhashed; the L44 repair had
+  refused it, so this package could not be imported beside traminex installed from that wheel. Any other
+  extension module, an extension in a subpackage, and a sourceless `.pyc` are still refused.
+- **`bootclustrange` validates `sampling`** [L29]: a typo is refused, and `additions["sampling"]` reports
+  `"random"` where R draws at random. **`seqnull(weighted=False)`** is refused for models that ignore it
+  [L30].
+
+### Removed
+- **`seqclararange(pam_n_init=...)` and `seqclararange_family(pam_n_init=...)`** [L17], by the owner's
+  decision of 2026-11-23: the parameter has had no effect since every iteration starts from its draw's
+  Ward tree, as in R, whose `seqclararange` has no such argument. Passing it, even with the former
+  default of 2, now raises `TypeError` (unexpected keyword argument); deleting it from a call leaves the
+  results unchanged. 0.1.1 accepted it silently. `wcFuzzyRange(pam_n_init=...)` is not affected: there
+  it sets the number of PAM starts for each k.
+
 ## [0.1.1] - 2026-11-08
 
 A patch release, by the maintainer's decision of 2026-11-08. It requires traminex 0.2.3, which the import-time

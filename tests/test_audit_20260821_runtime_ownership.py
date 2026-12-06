@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib
 import inspect
 import json
 import os
@@ -106,14 +107,22 @@ def test_thread_limit_environment_is_restored_after_controller_scope(monkeypatch
 
 
 def test_dead_private_backends_are_absent_from_modules_and_registry():
-    from weightedcluster import _fallback, _numba, _wc_core
+    from weightedcluster import _fallback
     from weightedcluster._backend_contract import CAPABILITY_REGISTRY
 
     assert "weighted_silhouette_kernel" not in CAPABILITY_REGISTRY
     assert not hasattr(_fallback, "silhouette_weighted")
-    assert not hasattr(_numba, "silhouette_weighted_numba")
-    assert not hasattr(_numba, "weighted_medoids_numba")
-    assert not hasattr(_wc_core, "silhouette_weighted")
+    for name, removed in (
+        ("_numba", ("silhouette_weighted_numba", "weighted_medoids_numba")),
+        ("_wc_core", ("silhouette_weighted",)),
+    ):
+        try:
+            module = importlib.import_module(f"weightedcluster.{name}")
+        except ModuleNotFoundError as exc:
+            if exc.name not in (f"weightedcluster.{name}", "numba"):
+                raise
+        else:
+            assert all(not hasattr(module, symbol) for symbol in removed)
     assert [
         item["backend"] for item in CAPABILITY_REGISTRY["weighted_medoids"]["implementations"]
     ] == ["compiled", "pure_python"]
@@ -154,3 +163,44 @@ def test_validation_module_contains_no_production_assert_statements():
     assert not any(
         line.lstrip().startswith("assert ") for line in inspect.getsource(validation).splitlines()
     )
+
+
+def test_thread_limits_serialize_and_restore_across_workers():
+    script = """
+from concurrent.futures import ThreadPoolExecutor
+import os, threading
+import numpy as np
+from threadpoolctl import threadpool_info
+from weightedcluster._threads import limit_threads
+os.environ.pop("MKL_NUM_THREADS", None)
+os.environ["OPENBLAS_NUM_THREADS"] = "1"
+np.ones((4,4)) @ np.ones((4,4))
+def blas_limits():
+    return {p["filepath"]: p["num_threads"] for p in threadpool_info() if p["user_api"] == "blas"}
+original = blas_limits()
+entered, attempted = threading.Event(), threading.Event()
+def first():
+    with limit_threads(blas=2, openblas=2):
+        entered.set()
+        assert attempted.wait(10)
+        assert all(v == 2 for v in blas_limits().values())
+        with limit_threads(openblas=1):
+            assert os.environ["OPENBLAS_NUM_THREADS"] == "1"
+def second():
+    assert entered.wait(10)
+    attempted.set()
+    try:
+        with limit_threads(blas=3, mkl=3, openblas=3):
+            assert all(v == 3 for v in blas_limits().values())
+            raise ValueError("test")
+    except ValueError:
+        pass
+with ThreadPoolExecutor(2) as pool:
+    futures = [pool.submit(first), pool.submit(second)]
+    for f in futures:
+        f.result(timeout=15)
+assert os.environ["OPENBLAS_NUM_THREADS"] == "1"
+assert "MKL_NUM_THREADS" not in os.environ
+assert blas_limits() == original
+"""
+    subprocess.run([sys.executable, "-c", script], check=True, timeout=30)

@@ -1,14 +1,18 @@
 from __future__ import annotations
 
-import ctypes
-import ctypes.util
+# ctypes stays imported: callers and tests reach the shared ICU loader in
+# ._r_collation through these process-wide module objects.
+import ctypes  # noqa: F401
+import ctypes.util  # noqa: F401
 import re
-from functools import cmp_to_key, lru_cache
 from typing import Any
 
 import numpy as np
 import pandas as pd
 import patsy
+
+from ._r_collation import _icu_collation_api  # noqa: F401
+from ._r_collation import r_sort_strings as _r_sort_strings
 
 _R_POWER_PATTERN = re.compile(r"I\(\s*([A-Za-z_]\w*)\s*\^\s*(\d+)\s*\)")
 _CALL_PATTERN = re.compile(r"\b([A-Za-z_]\w*)\s*\(")
@@ -44,10 +48,16 @@ def _r_expression_name(name: str) -> str:
     return re.sub(r"\s*\*\*\s*", "^", name)
 
 
-def _r_level_name(value: str) -> str:
-    if value == "True":
+def _r_level_name(value: str, *, boolean: bool = False) -> str:
+    """R's ``model.matrix`` level suffix: ``TRUE``/``FALSE`` only for a logical.
+
+    patsy renders a Python Boolean level as ``True``/``False``; R renders a
+    logical as ``TRUE``/``FALSE`` but keeps the spelling of a character level,
+    so a string level ``"True"`` gives ``gTrue`` (2026-11-22 audit, L47).
+    """
+    if boolean and value == "True":
         return "TRUE"
-    if value == "False":
+    if boolean and value == "False":
         return "FALSE"
     return value
 
@@ -56,6 +66,7 @@ def _r_design_column_name(
     name: str,
     *,
     categorical_factors: frozenset[str],
+    boolean_factors: frozenset[str] = frozenset(),
 ) -> str:
     if name == "Intercept":
         return "(Intercept)"
@@ -64,7 +75,9 @@ def _r_design_column_name(
     for part in name.split(":"):
         match = _PATSY_CATEGORICAL_COLUMN_PATTERN.fullmatch(part)
         if match is not None and match.group(1) in categorical_factors:
-            part = match.group(1) + _r_level_name(match.group(2))
+            part = match.group(1) + _r_level_name(
+                match.group(2), boolean=match.group(1) in boolean_factors
+            )
         parts.append(part)
     return _r_expression_name(":".join(parts))
 
@@ -102,76 +115,8 @@ def _r_value_string(value: Any) -> str:
     return str(value)
 
 
-@lru_cache(maxsize=1)
-def _icu_collation_api() -> tuple[Any, Any, Any]:
-    """Load the ICU entry points used by R's Ubuntu C.UTF-8 collation."""
-    library_name = ctypes.util.find_library("icui18n")
-    if library_name is None:
-        raise RuntimeError("ICU is required for R-compatible C.UTF-8 collation")
-    try:
-        library = ctypes.CDLL(library_name)
-    except OSError as error:
-        raise RuntimeError(
-            f"could not load ICU for R-compatible C.UTF-8 collation: {library_name!r}"
-        ) from error
-    version_match = re.search(r"\.so\.(\d+)", library_name)
-    suffix = "" if version_match is None else "_" + version_match.group(1)
-
-    def symbol(name: str) -> Any:
-        for candidate in (name + suffix, name):
-            try:
-                return getattr(library, candidate)
-            except AttributeError:
-                continue
-        raise RuntimeError(f"ICU library {library_name!r} lacks the required {name} entry point")
-
-    open_collator = symbol("ucol_open")
-    compare_utf8 = symbol("ucol_strcollUTF8")
-    close_collator = symbol("ucol_close")
-    open_collator.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_int32)]
-    open_collator.restype = ctypes.c_void_p
-    compare_utf8.argtypes = [
-        ctypes.c_void_p,
-        ctypes.c_char_p,
-        ctypes.c_int32,
-        ctypes.c_char_p,
-        ctypes.c_int32,
-        ctypes.POINTER(ctypes.c_int32),
-    ]
-    compare_utf8.restype = ctypes.c_int32
-    close_collator.argtypes = [ctypes.c_void_p]
-    close_collator.restype = None
-    return open_collator, compare_utf8, close_collator
-
-
-def _r_sort_strings(values: list[str]) -> list[str]:
-    """Sort strings as R 4.6 does under the supported Ubuntu C.UTF-8 locale."""
-    open_collator, compare_utf8, close_collator = _icu_collation_api()
-    status = ctypes.c_int32(0)
-    collator = open_collator(b"", ctypes.byref(status))
-    if not collator or status.value > 0:
-        raise RuntimeError("ICU could not create the root collator required for R C.UTF-8 ordering")
-
-    def compare(left: str, right: str) -> int:
-        left_bytes = left.encode("utf-8")
-        right_bytes = right.encode("utf-8")
-        comparison_status = ctypes.c_int32(0)
-        result = compare_utf8(
-            collator,
-            left_bytes,
-            len(left_bytes),
-            right_bytes,
-            len(right_bytes),
-            ctypes.byref(comparison_status),
-        )
-        if comparison_status.value > 0:
-            raise RuntimeError("ICU failed while applying R C.UTF-8 collation")
-        return int(result)
-
-    try:
-        return sorted(values, key=cmp_to_key(compare))
-    finally:
-        close_collator(collator)
+# R's C.UTF-8 collation lives in ._r_collation, shared with wcAggregateCases
+# (2026-11-22 integrated audit, L10); the names above are kept for callers.
 
 
 def _r_character_levels(values: list[Any], *, label: str) -> list[Any]:
@@ -230,10 +175,16 @@ def _ordered_design(
         for factor_info in matrix.design_info.factor_infos.values()
         if factor_info.type == "categorical"
     )
+    boolean_factors = frozenset(
+        name
+        for name in categorical_factors
+        if name in data.columns and pd.api.types.is_bool_dtype(data[name].dtype)
+    )
     column_names = [
         _r_design_column_name(
             matrix.design_info.column_names[position],
             categorical_factors=categorical_factors,
+            boolean_factors=boolean_factors,
         )
         for position in ordered_positions
     ]

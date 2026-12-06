@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import importlib
+import importlib.util
 import warnings
 
 import numpy as np
@@ -7,8 +9,6 @@ import pandas as pd
 
 from weightedcluster import (
     _fallback,
-    _numba,
-    _wc_core,
     as_clustrange,
     seqclararange,
     wcClusterQuality,
@@ -16,6 +16,42 @@ from weightedcluster import (
 )
 from weightedcluster._seqdist import sequences_distance
 from weightedcluster.aggregate import wcAggregateCases
+
+
+def test_aggregation_orders_exact_integer_levels_across_the_float_precision_boundary():
+    for dtype, low in [(np.int64, 2**53), (np.uint64, 2**64 - 2), (object, 2**53)]:
+        frame = pd.DataFrame({"state": np.array([low + 1, low, low + 1], dtype=dtype)})
+        result = wcAggregateCases(frame, weights=[1, 2, 3])
+        np.testing.assert_array_equal(result.aggIndex, [1, 0])
+        np.testing.assert_array_equal(result.disaggIndex, [1, 0, 1])
+        np.testing.assert_array_equal(result.aggWeights, [2, 4])
+        np.testing.assert_array_equal(result.disaggWeights, [1, 2, 3])
+
+
+def test_per_cluster_quality_orders_exact_integer_labels_in_object_arrays():
+    low = 2**53
+    labels = np.array([low + 1, low + 1, low, low], dtype=np.int64)
+    distance = np.abs(np.subtract.outer([0.0, 1.0, 4.0, 9.0], [0.0, 1.0, 4.0, 9.0]))
+    native = wcClusterQuality(distance, labels)
+    boxed = wcClusterQuality(distance, labels.astype(object))
+    for name in ("ASW", "ASWw"):
+        assert list(boxed[name]) == [low, low + 1]
+        assert boxed[name] == native[name]
+
+
+def _quality_kernels():
+    yield _fallback.cluster_quality
+    for module_name, symbol in (
+        ("weightedcluster._wc_core", "cluster_quality"),
+        ("weightedcluster._numba", "cluster_quality_numba"),
+    ):
+        try:
+            module = importlib.import_module(module_name)
+        except ModuleNotFoundError as exc:
+            if exc.name not in (module_name, "numba"):
+                raise
+            continue
+        yield getattr(module, symbol)
 
 
 def _assert_quality_silhouettes_match_live_r(actual: dict, expected: dict) -> None:
@@ -64,11 +100,7 @@ def test_zero_denominator_silhouettes_match_live_r_and_every_quality_tier(
     assert np.isnan(wcSilhouetteObs(distance, labels1, weights=weights, measure="ASW")).all()
     assert np.isnan(wcSilhouetteObs(distance, labels1, weights=weights, measure="ASWw")).all()
 
-    for kernel in (
-        _fallback.cluster_quality,
-        _numba.cluster_quality_numba,
-        _wc_core.cluster_quality,
-    ):
+    for kernel in _quality_kernels():
         stats, asw, asww = kernel(distance, labels0, weights=weights)
         assert np.isnan(stats["ASW"])
         assert np.isnan(stats["ASWw"])
@@ -123,15 +155,10 @@ def test_numba_hg_accumulates_equal_distance_buckets_in_r_pair_order():
         dtype=float,
     )
 
-    compiled = _wc_core.cluster_quality(distance, labels0, weights=weights)[0]
-    pure = _fallback.cluster_quality(distance, labels0, weights=weights)[0]
-    numba = _numba.cluster_quality_numba(distance, labels0, weights=weights)[0]
-
-    assert compiled["HG"] == pure["HG"] == 1.0
-    assert compiled["HGSD"] == pure["HGSD"]
-    assert np.isclose(compiled["HGSD"], 2.5365531733104917e-16, rtol=1e-14, atol=0.0)
-    assert numba["HG"] == compiled["HG"]
-    assert numba["HGSD"] == compiled["HGSD"]
+    for kernel in _quality_kernels():
+        stats = kernel(distance, labels0, weights=weights)[0]
+        assert stats["HG"] == 1.0
+        assert np.isclose(stats["HGSD"], 2.5365531733104917e-16, rtol=1e-14, atol=0.0)
 
 
 def test_clustrange_bootstrap_replay_uses_r_internal_asw_for_t0_and_replicates():

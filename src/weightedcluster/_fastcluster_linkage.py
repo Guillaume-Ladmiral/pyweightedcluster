@@ -226,11 +226,18 @@ def _nearest_neighbour_chain(
                 updated = np.maximum(to_left, to_right)
             elif method == "average":
                 total = left_mass + right_mass
+                if total == 0.0:
+                    # fastcluster's own refusal of the resulting 0/0 (audit L13).
+                    raise ValueError("NaN dissimilarity value in intermediate results.")
                 updated = (left_mass / total) * to_left + (right_mass / total) * to_right
             elif method == "mcquitty":
                 updated = 0.5 * (to_left + to_right)
             else:  # ward.d and ward.d2 share the update formula
                 other_mass = masses[others]
+                if np.any(left_mass + right_mass + other_mass == 0.0):
+                    # fastcluster's refusal of the 0/0 from three zero-mass
+                    # clusters; same root cause as audit L13 (NEW-3).
+                    raise ValueError("NaN dissimilarity value in intermediate results.")
                 updated = (
                     (other_mass + left_mass) * to_left
                     - other_mass * shortest
@@ -300,6 +307,8 @@ def _generic(
         share_left = share_right = correction = quarter = 0.0
         if method == "centroid":
             total = left_mass + right_mass
+            if total == 0.0:
+                raise ValueError("NaN dissimilarity value in intermediate results.")
             share_left = left_mass / total
             share_right = right_mass / total
             correction = share_left * share_right * distance

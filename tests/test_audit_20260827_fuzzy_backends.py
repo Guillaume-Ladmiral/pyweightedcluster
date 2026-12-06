@@ -210,6 +210,7 @@ def _assert_nested_numerically_equal(left: object, right: object) -> None:
 
 
 def test_wcfuzzyrange_seeded_results_are_backend_independent_and_repeatable():
+    pytest.importorskip("weightedcluster._wc_core")
     compiled = _run_isolated_fuzzy_tier("compiled")
     pure = _run_isolated_fuzzy_tier("pure")
 
@@ -515,7 +516,7 @@ def test_public_fuzzy_range_huge_distances_does_not_crash_pam_boundary() -> None
 
 
 def test_compiled_pam_never_leaves_first_overflowing_run_unselected() -> None:
-    from weightedcluster._wc_core import weighted_medoids
+    weighted_medoids = pytest.importorskip("weightedcluster._wc_core").weighted_medoids
 
     distances = (np.ones((4, 4)) - np.eye(4)) * 1e308
 
@@ -584,7 +585,7 @@ def test_wcfuzzyrange_ranks_overflowing_multistart_objectives_exactly(monkeypatc
 
 
 def test_explicit_medoid_start_remains_exact_across_actual_kernels():
-    from weightedcluster._wc_core import weighted_medoids as compiled
+    compiled = pytest.importorskip("weightedcluster._wc_core").weighted_medoids
 
     from weightedcluster._fallback import weighted_medoids as pure
 
@@ -712,12 +713,19 @@ def test_adaptive_noise_is_invariant_to_common_weight_scale_below_absolute_epsil
 
 
 def test_automatic_noise_preserves_representable_extreme_distance_scale():
+    # NCdd without dnoise or dlambda used to fall back to the mean distance;
+    # it now stops as R's wfcmdd does (2026-11-22 integrated audit, L21). The
+    # scale property this test guards is kept with that noise distance given
+    # explicitly.
     distances, initial = _scale_fixture()
+    with pytest.raises(ValueError, match="Must provide a value for dnoise or dlambda"):
+        fcmdd(distances, initial, method="NCdd", m=1.5, max_iter=3, alpha=0.0)
     reference = fcmdd(
         distances,
         initial,
         method="NCdd",
         m=1.5,
+        dnoise=float(np.mean(distances)),
         max_iter=3,
         alpha=0.0,
     )
@@ -727,6 +735,7 @@ def test_automatic_noise_preserves_representable_extreme_distance_scale():
         initial,
         method="NCdd",
         m=1.5,
+        dnoise=float(np.mean(distances)) * distance_scale,
         max_iter=3,
         alpha=0.0,
     )
@@ -1062,7 +1071,21 @@ def test_public_pcmdd_functional_retains_subnormal_membership_power() -> None:
     )
 
     assert result["memb"][1, 0].hex() == "0x1.f5c28f5c28f5dp-2"
-    assert result["functional"].hex() == "0x0.000000008e6efp-1022"
+    # The distance term keeps its subnormal membership power exactly.
+    from weightedcluster.fuzzy import _stable_fuzzy_functional
+
+    distance_term = _stable_fuzzy_functional(
+        np.array([[0.0, 0.5], [0.5, 0.0]])[:, result["mobileCenters"]],
+        result["memb"],
+        exponent,
+        np.ones(2),
+    )
+    assert distance_term.hex() == "0x0.000000008e6efp-1022"
+    # Since the 2026-11-22 integrated audit (L16) the functional is the full
+    # possibilistic objective, adding eta * sum (1 - u)^m (exact value
+    # 0x0.00000000943f3p-1022, checked with fractions); the total is the
+    # correctly rounded exact sum.
+    assert result["functional"].hex() == "0x0.0000000122ae2p-1022"
 
 
 def test_seqclara_fuzzy_db_preserves_full_finite_common_weight_scale() -> None:
@@ -1370,7 +1393,6 @@ def test_fuzzy_clara_full_membership_respects_fuzziness_below_absolute_floor(
         2,
         np.ones(2, dtype=float),
         "fuzzy",
-        1,
         0,
         np.array([[0], [1]], dtype=int),
         np.array([[0], [1]], dtype=int),

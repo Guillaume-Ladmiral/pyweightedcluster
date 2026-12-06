@@ -70,7 +70,9 @@ for i, k in enumerate(fz["kvals"]):
 ```
 
 Notes:
-- `method` can be `"FCMdd"` or `"PCMdd"`; PCMdd also requires `eta`.
+- `method` can be `"FCMdd"` or `"PCMdd"`; PCMdd also requires `eta`: a
+  length-K vector for a single K, or a mapping `{k: length-k vector}` when
+  `kvals` has several values.
 - The noise variants `"NCdd"` and `"HNCdd"` are refused here. They return an
   `(N, K+1)` membership with a trailing noise column, and the fuzzy quality
   indices have no defined treatment of that column. Call
@@ -135,7 +137,7 @@ from weightedcluster import seqclararange
 out = seqclararange(
     X,
     R=10,
-    sample_size=4,
+    sample_size=12,
     kvals=[2],
     seqdist_args={"method": "HAM"},
     method="fuzzy",

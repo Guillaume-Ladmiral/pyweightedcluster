@@ -7,7 +7,6 @@ or changes the diagnostic disposition of a B3 component.
 
 from __future__ import annotations
 
-import math
 import operator
 from dataclasses import dataclass
 from typing import Sequence
@@ -180,6 +179,33 @@ def _validated_support_vectors(values: object, weights: object) -> tuple[np.ndar
     return support, support_weights
 
 
+def _validate_b3_effect_zero_sum(
+    design: object,
+    metadata: _b3.EffectMetadata,
+    observation_effects: np.ndarray,
+    ame_draws: np.ndarray,
+) -> None:
+    """Re-check B3's observation-level and AME zero-sum identities.
+
+    The absolute tolerance carries B3's round-off scale for the effect, so a
+    predictor measured in small units is not refused for round-off that B3
+    already bounded (2026-11-22 integrated audit, M21).
+    """
+    atol = metadata.zero_sum_atol * _b3.effect_roundoff_scale(design, metadata)
+    if not np.allclose(
+        np.sum(observation_effects, axis=-1),
+        0.0,
+        atol=atol,
+        rtol=metadata.zero_sum_rtol,
+    ) or not np.allclose(
+        np.sum(ame_draws, axis=-1),
+        0.0,
+        atol=atol,
+        rtol=metadata.zero_sum_rtol,
+    ):
+        raise ValueError("B3 effect arrays violate their zero-sum contract")
+
+
 def weighted_empirical_quantile(values: object, weights: object, q: object) -> float:
     """Return the inverse weighted empirical CDF without interpolation."""
     if isinstance(q, (bool, np.bool_)):
@@ -194,11 +220,33 @@ def weighted_empirical_quantile(values: object, weights: object, q: object) -> f
     order = np.argsort(support, kind="stable")
     ordered_values = support[order]
     ordered_weights = support_weights[order]
-    cumulative = np.cumsum(ordered_weights, dtype=np.float64)
-    threshold = probability * math.fsum(ordered_weights)
-    eligible = np.flatnonzero(cumulative >= threshold)
-    position = int(eligible[0]) if eligible.size else ordered_values.size - 1
-    return float(ordered_values[min(position, ordered_values.size - 1)])
+    position = _first_exact_cumulative_position(ordered_weights, probability)
+    return float(ordered_values[position])
+
+
+def _first_exact_cumulative_position(ordered_weights: np.ndarray, probability: float) -> int:
+    """First position whose exact cumulative weight reaches ``probability * total``.
+
+    Every finite binary64 weight is a dyadic rational, so the cumulative sums and
+    the threshold are compared exactly in integers. Rounded binary64 sums could
+    fall just short of the threshold at a component boundary and move an
+    interval endpoint across a whole gap between disconnected components
+    (2026-11-22 integrated audit, M23); no tolerance is involved.
+    """
+    ratios = [float(weight).as_integer_ratio() for weight in ordered_weights]
+    shift = max(denominator.bit_length() - 1 for _, denominator in ratios)
+    scaled = [
+        numerator << (shift - (denominator.bit_length() - 1)) for numerator, denominator in ratios
+    ]
+    total = sum(scaled)
+    q_numerator, q_denominator = float(probability).as_integer_ratio()
+    target = q_numerator * total
+    running = 0
+    for position, value in enumerate(scaled):
+        running += value
+        if running * q_denominator >= target:
+            return position
+    return len(scaled) - 1
 
 
 def _project_roundoff_variance(value: float, *, name: str) -> tuple[float, bool]:
@@ -377,6 +425,31 @@ def _require_array(
     return array
 
 
+def _validate_alignment_record(diagnostic: _b2.AlignmentResult, *, n: int, draw_index: int) -> None:
+    """Refuse a writable or internally inconsistent per-draw alignment record.
+
+    Every result array is read-only by contract; an edit needs the write flag
+    re-enabled, which is refused here. The overlap matrices must also still
+    agree with the case count and with the stored optimal assignments
+    (2026-11-22 integrated audit, L49).
+    """
+    arrays = (diagnostic.aligned, diagnostic.weighted_overlap, diagnostic.unweighted_overlap)
+    if any(type(array) is not np.ndarray or array.flags.writeable for array in arrays):
+        raise ValueError(f"B2 alignment diagnostic {draw_index} arrays must be read-only")
+    weighted = diagnostic.weighted_overlap
+    unweighted = diagnostic.unweighted_overlap
+    if (
+        int(unweighted.sum()) != n
+        or np.any(unweighted < 0)
+        or not np.all(np.isfinite(weighted))
+        or np.any(weighted < 0.0)
+        or not np.array_equal(weighted > 0.0, unweighted > 0)
+        or _b2.solve_overlap_assignment(weighted).assignment != diagnostic.weighted_assignment
+        or _b2.solve_overlap_assignment(unweighted).assignment != diagnostic.unweighted_assignment
+    ):
+        raise ValueError(f"B2 alignment diagnostic {draw_index} overlaps are inconsistent")
+
+
 def _require_identity_array_equal(left: np.ndarray, right: np.ndarray, *, name: str) -> None:
     if left.shape != right.shape or left.dtype != right.dtype:
         raise ValueError(f"{name} shape or dtype differs across B2 and B3")
@@ -451,6 +524,7 @@ def _validate_b2(result: PartitionPosteriorResult) -> tuple[int, int, int, int]:
     ):
         if not _same_identity_sequence(row.tolist(), diagnostic.aligned.tolist()):
             raise ValueError(f"B2 alignment diagnostic {draw_index} does not retain its row")
+        _validate_alignment_record(diagnostic, n=n, draw_index=draw_index)
         row_tokens = {_identity_token(value) for value in row.tolist()}
         if row_tokens != {_identity_token(value) for value in order}:
             raise ValueError(f"B2 aligned partition {draw_index} has an empty or extra cluster")
@@ -735,18 +809,7 @@ def _inspect_component(
             raise ValueError("B3 effect arrays disagree with sampler/design dimensions")
         if not np.isfinite(observation_effects).all() or not np.isfinite(ame_draws).all():
             raise ValueError("B3 effect arrays must be finite")
-        if not np.allclose(
-            np.sum(observation_effects, axis=-1),
-            0.0,
-            atol=metadata.zero_sum_atol,
-            rtol=metadata.zero_sum_rtol,
-        ) or not np.allclose(
-            np.sum(ame_draws, axis=-1),
-            0.0,
-            atol=metadata.zero_sum_atol,
-            rtol=metadata.zero_sum_rtol,
-        ):
-            raise ValueError("B3 effect arrays violate their zero-sum contract")
+        _validate_b3_effect_zero_sum(conditional.design, metadata, observation_effects, ame_draws)
         semantic_metadata = _effect_target_metadata(metadata)
         for cluster_index in range(conditional.K):
             target_index = len(descriptors)
@@ -1176,10 +1239,14 @@ def integrate_conditional_posteriors(
         if len(effect_group) != dimensions[2]:
             raise ValueError("integrated effect does not retain every cluster")
         metadata = effect_group[0].descriptor.effect_metadata
+        # The same B3 round-off scale as the per-component re-check (audit M21).
+        mean_atol = metadata.zero_sum_atol * _b3.effect_roundoff_scale(
+            conditional_posterior.design, metadata
+        )
         if not np.isclose(
             sum(summary.posterior_mean for summary in effect_group),
             0.0,
-            atol=metadata.zero_sum_atol,
+            atol=mean_atol,
             rtol=metadata.zero_sum_rtol,
         ):
             raise ValueError("integrated posterior-mean effect violates zero-sum identity")
@@ -1525,13 +1592,23 @@ def format_bayes_rarcat_result(result: BayesRARCATResult) -> str:
     """
     if type(result) is not BayesRARCATResult:
         raise TypeError("result must have exact type BayesRARCATResult")
+    # A result blocked by the prior-predictive check has no failed component, so
+    # counting components alone printed "failures: 0" (2026-11-22 audit, L55).
+    prior_predictive = getattr(result.conditional_posterior, "prior_predictive", None)
+    prior_failed = prior_predictive is not None and prior_predictive.status != "pass"
     lines = [
         f"Bayesian RARCAT B4 status: {result.status}",
         f"dimensions: n={result.n} B={result.B} K={result.K} U={result.U}",
         f"formula: {result.formula}",
-        f"failures: {len(result.failures)}",
+        f"failures: {len(result.failures) + int(prior_failed)}",
         f"targets: {len(result.supports)}",
     ]
+    if prior_failed:
+        reasons = ", ".join(prior_predictive.failure_reasons) or "no reason recorded"
+        lines.append(f"prior predictive: {prior_predictive.status} ({reasons})")
+    for component in result.failures:
+        reasons = ", ".join(component.failure_reasons) or "no reason recorded"
+        lines.append(f"{component.component_identifier}: {component.status} ({reasons})")
     if result.status != "pass":
         lines.append("integration: blocked; component masses were retained unchanged")
         return "\n".join(lines)

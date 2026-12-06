@@ -15,11 +15,43 @@ CLUSTRANGE_ABSDIFF_TOLERANCE = 1e-10
 
 
 def _absdiff(a: float, b: float) -> float:
-    if np.isfinite(a) and np.isfinite(b):
-        return float(abs(a - b))
-    if (not np.isfinite(a)) and (not np.isfinite(b)):
-        return 0.0
-    return float("inf")
+    """Absolute difference with exact non-finite matching (2026-11-22 audit, M28).
+
+    NaN matches only NaN and an infinity only the same infinity (difference
+    0); any other pairing with a non-finite value is a mismatch (infinite
+    difference). Formerly every pair of non-finite values matched, so
+    ``inf`` against ``-inf`` or NaN passed.
+    """
+    a = float(a)
+    b = float(b)
+    if np.isnan(a) or np.isnan(b):
+        return 0.0 if (np.isnan(a) and np.isnan(b)) else float("inf")
+    if np.isinf(a) or np.isinf(b):
+        return 0.0 if a == b else float("inf")
+    return float(abs(a - b))
+
+
+def _max_absdiff(left: object, right: object) -> float:
+    """Largest exact difference of two arrays; a shape mismatch is infinite.
+
+    ``np.nanmax`` skipped a NaN on one side against a finite value on the
+    other (2026-11-22 integrated audit, M28).
+    """
+    left_array = np.asarray(left, dtype=float)
+    right_array = np.asarray(right, dtype=float)
+    if left_array.shape != right_array.shape:
+        return float("inf")
+    differences = [
+        _absdiff(a, b) for a, b in zip(left_array.ravel(), right_array.ravel(), strict=True)
+    ]
+    return max(differences, default=0.0)
+
+
+def _stat_absdiff(python_stats: object, r_stats: object, key: str) -> float:
+    """Difference of one named statistic; missing on either side, or both, fails."""
+    if key not in python_stats or key not in r_stats:  # type: ignore[operator]
+        return float("inf")
+    return _absdiff(float(python_stats[key]), float(r_stats[key]))  # type: ignore[index]
 
 
 def _parity_problems(payload: dict[str, object]) -> list[str]:
@@ -138,8 +170,7 @@ def main() -> int:
         r_km["clustering"]
     )
     km_stats_diff = {
-        key: _absdiff(float(py_km["stats"].get(key, np.nan)), float(r_km["stats"].get(key, np.nan)))
-        for key in REFERENCE_STATS
+        key: _stat_absdiff(py_km["stats"], r_km["stats"], key) for key in REFERENCE_STATS
     }
 
     discriminating_D = np.array(
@@ -184,8 +215,7 @@ def main() -> int:
     py_cq = wcClusterQuality(D, labels2, weights=weights)
     r_cq = session.wc_cluster_quality(D, labels2, weights=weights)
     cq_stats_diff = {
-        key: _absdiff(float(py_cq["stats"].get(key, np.nan)), float(r_cq["stats"].get(key, np.nan)))
-        for key in REFERENCE_STATS
+        key: _stat_absdiff(py_cq["stats"], r_cq["stats"], key) for key in REFERENCE_STATS
     }
 
     py_s_asw = np.asarray(wcSilhouetteObs(D, labels2, weights=weights, measure="ASW"), dtype=float)
@@ -194,8 +224,8 @@ def main() -> int:
     )
     r_s_asw = session.wc_silhouette_obs(D, labels2, weights=weights, measure="ASW")
     r_s_asww = session.wc_silhouette_obs(D, labels2, weights=weights, measure="ASWw")
-    sil_asw_max = float(np.nanmax(np.abs(py_s_asw - r_s_asw)))
-    sil_asww_max = float(np.nanmax(np.abs(py_s_asww - r_s_asww)))
+    sil_asw_max = _max_absdiff(py_s_asw, r_s_asw)
+    sil_asww_max = _max_absdiff(py_s_asww, r_s_asww)
 
     py_cr = as_clustrange({"cluster2": labels2, "cluster3": labels3}, D, weights=weights)
     r_cr = session.as_clustrange_default(
@@ -204,10 +234,14 @@ def main() -> int:
         weights=weights,
     )
     r_names = list(r_cr["stats_names"])
-    py_stats_mat = np.column_stack(
-        [np.asarray(py_cr["stats"].get(name, []), dtype=float).reshape(-1) for name in r_names]
-    )
-    clustrange_max = float(np.nanmax(np.abs(py_stats_mat - r_cr["stats_matrix"])))
+    missing_names = [name for name in r_names if name not in py_cr["stats"]]
+    if missing_names:
+        clustrange_max = float("inf")
+    else:
+        py_stats_mat = np.column_stack(
+            [np.asarray(py_cr["stats"][name], dtype=float).reshape(-1) for name in r_names]
+        )
+        clustrange_max = _max_absdiff(py_stats_mat, r_cr["stats_matrix"])
 
     payload = {
         "available": True,

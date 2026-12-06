@@ -52,7 +52,10 @@ def test_proptree_basic_build_and_cut():
         "x": np.array([0.1, 0.2, 1.0, 1.1]),
         "grp": np.array(["A", "A", "B", "B"], dtype=object),
     }
-    tree = wcPropertyClustering(D, props, maxcluster=None, min_size=0.25, max_depth=3)
+    # Tree mechanics, not significance stopping: R's defaults (R = 1000,
+    # pval = 0.01, used since the 2026-11-22 integrated audit, M12) cannot split
+    # so few cases, in R as in Python, so one permutation is requested.
+    tree = wcPropertyClustering(D, props, maxcluster=None, min_size=0.25, max_depth=3, R=1)
     assert "root" in tree and "data" in tree
     leaf_ids = dtcut(tree, k=2, labels=False)
     labels = dtcut(tree, k=2, labels=True)
@@ -248,7 +251,10 @@ def test_dtprune_with_min_gain():
         "x": np.array([0.1, 0.2, 0.9, 1.0, 1.8, 1.9]),
         "grp": np.array(["A", "A", "B", "B", "C", "C"], dtype=object),
     }
-    tree = wcPropertyClustering(D, props, min_size=0.16, max_depth=3)
+    # Tree mechanics, not significance stopping: R's defaults (R = 1000,
+    # pval = 0.01, used since the 2026-11-22 integrated audit, M12) cannot split
+    # so few cases, in R as in Python, so one permutation is requested.
+    tree = wcPropertyClustering(D, props, min_size=0.16, max_depth=3, R=1)
     pruned = dtprune(tree, k=2, min_gain=0.0)
     assert "fitted" in pruned
     assert pruned["root"] is not tree["root"]

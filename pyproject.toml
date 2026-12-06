@@ -8,7 +8,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "pyweightedcluster"
-version = "0.1.1"
+version = "0.2.0"
 description = "Python port of WeightedCluster (k-medoids and sequence utilities)"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -26,10 +26,12 @@ dependencies = [
   # (unclaimed name -> dependency-confusion risk). See MIGRATION_PLAN.md 0.3.
   # The bare version floor is insufficient: behavior-bearing source changed
   # without a version bump. Package initialization therefore verifies the
-  # installed source against the checked-in 83-file content commitment for
-  # revision 2cbb3472736d0ccce32a291241983a12b8921122 (aggregate SHA-256
-  # 4a0a7a647903bc6d61bedc824ec35b2e1c4fb74a67e04c5fdd7f9085d2f3d99b;
-  # re-pinned 2026-11-07 from 6e76440b and 2026-11-08 to traminex 0.2.1, 0.2.2, then 0.2.3).
+  # installed source against the checked-in 85-file content commitment for
+  # revision d391c3e4a149916c0c15bf6601d6f760af6286a8, the traminex 0.3.0 release (aggregate SHA-256
+  # ffc8acf80593c5ac095d1109a508d01ee5cc2c8cd01a509c9444b60173bb2e80;
+  # re-pinned 2026-11-07 from 6e76440b, 2026-11-08 to traminex 0.2.1, 0.2.2, then 0.2.3,
+  # 2026-11-23 to revision 5ecc8d89, 2026-12-06 to revision 2a66be25 and 2026-12-07 to
+  # 0.3.0, whose Python sources are those of 2a66be25).
   # Editable CI and wheel smoke invoke the same verifier explicitly after an
   # approved TRAMINEX_SOURCE install. See docs/maintainers/README.md for the
   # reviewed manifest-update procedure.
@@ -83,9 +85,10 @@ bayesian = [
   "patsy>=1.0.2",
 ]
 dev = [
-  "arviz>=1.2.0,<1.3.0",
-  "arviz-stats[xarray]>=1.2.0,<1.3.0",
-  "bambi>=0.18.0,<0.19.0",
+  "arviz>=1.2.0,<1.3.0; python_version >= '3.12'",
+  "arviz-stats[xarray]>=1.2.0,<1.3.0; python_version >= '3.12'",
+  "bambi>=0.18.0,<0.19.0; python_version >= '3.12'",
+  "xarray>=2026.4.0; python_version < '3.12'",
   "black>=24.4",
   "build>=1.2",
   "formulae>=0.6.2,<0.7.0",
@@ -94,7 +97,7 @@ dev = [
   "matplotlib>=3.6",
   "patsy>=1.0.2",
   "pre-commit>=3.7",
-  "pymc>=6.0.1,<6.1.0",
+  "pymc>=6.0.1,<6.1.0; python_version >= '3.12'",
   "PyYAML>=6.0",
   "pytest>=7.0",
   "pytest-cov>=4.0",
@@ -102,7 +105,7 @@ dev = [
   "ruff>=0.5",
   "statsmodels>=0.14.6",
   "threadpoolctl>=3.6",
-  "xarray>=2026.4.0,<2026.5.0",
+  "xarray>=2026.4.0,<2026.5.0; python_version >= '3.12'",
 ]
 
 [tool.scikit-build]
@@ -157,6 +160,7 @@ exclude = [
 # `-q` behave as written everywhere. Do not reintroduce `-q` here.
 minversion = "7.0"
 testpaths = ["tests"]
+markers = ["qualified_bayesian: requires the qualified Python 3.12 Bayesian dependency stack"]
 
 # Numba-compiled function bodies execute as machine code and are not observable
 # by coverage.py, so each @njit function in src/weightedcluster/_numba.py is

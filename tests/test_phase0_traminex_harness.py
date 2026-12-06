@@ -46,7 +46,6 @@ def test_traminex_distance_call_round_trip(traminex_mod):
     np.testing.assert_array_equal(D, D.T)
     # Invariants only (no normalization assumption): rows 0 and 1 differ at 2
     # positions, rows 0 and 3 at 4, so D[0,1] < D[0,3] under any scaling.
-    # NOTE for Phase 1: traminex HAM is currently length-normalized with no
-    # norm kwarg, whereas R seqdist(method="HAM") defaults to raw counts —
-    # the Phase 1 comparison tests must pin this against the R source.
+    # traminex.seqdist follows R: HAM gives raw mismatch counts by default and
+    # takes R's norm vocabulary; the live-R parity tests pin the values.
     assert 0.0 < D[0, 1] < D[0, 3]

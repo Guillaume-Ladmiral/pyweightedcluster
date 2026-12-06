@@ -43,6 +43,10 @@ def test_seqclararange_cache_has_no_unreachable_warm_start_scaffolding():
     assert "warm_full" not in inspect.signature(runtime.run_seqclara_iterations_for_k).parameters
     assert "init_medoids_sub" not in inspect.signature(public_module._cluster_crisp).parameters
     assert "init_medoids_sub" not in inspect.signature(public_module._cluster_fuzzy).parameters
+    # The removed pam_n_init (owner decision, 2026-11-23) left no dead plumbing.
+    assert "pam_n_init" not in inspect.signature(public_module._cluster_crisp).parameters
+    assert "pam_n_init" not in inspect.signature(public_module._cluster_fuzzy).parameters
+    assert "pam_n_init" not in inspect.signature(runtime.build_seqclararange_context).parameters
     assert (
         "compute_full_cluster_medoids_fn"
         not in inspect.signature(runtime.run_seqclara_cache).parameters
@@ -169,7 +173,6 @@ def test_cluster_crisp_passes_sample_weights(monkeypatch):
         np.array([[0.0, 1.0], [1.0, 0.0]], dtype=float),
         2,
         np.array([4.0, 1.0], dtype=float),
-        2,
         17,
         np.array([[0], [1]], dtype=int),
         np.array([[0], [1]], dtype=int),
@@ -212,7 +215,6 @@ def test_cluster_crisp_breaks_distance_ties_in_r_medoid_order(monkeypatch):
         np.zeros((3, 3), dtype=float),
         2,
         np.ones(3, dtype=float),
-        1,
         0,
         sequences,
         sequences,
@@ -264,7 +266,6 @@ def test_cluster_fuzzy_passes_sample_weights(monkeypatch):
         2,
         np.array([4.0, 1.0], dtype=float),
         "fuzzy",
-        2,
         17,
         np.array([[0], [1]], dtype=int),
         np.array([[0], [1]], dtype=int),
@@ -350,7 +351,7 @@ def test_seqclararange_rejects_nonintegral_boolean_or_duplicate_kvals(kvals, mon
 
 
 @pytest.mark.parametrize("pam_n_init", (1.5, True, "2"))
-def test_seqclararange_rejects_lossy_pam_n_init(pam_n_init, monkeypatch):
+def test_seqclararange_refuses_the_removed_pam_n_init_before_distance(pam_n_init, monkeypatch):
     scmod = importlib.import_module("weightedcluster.seqclararange")
     monkeypatch.setattr(
         scmod,
@@ -358,7 +359,7 @@ def test_seqclararange_rejects_lossy_pam_n_init(pam_n_init, monkeypatch):
         lambda *args, **kwargs: pytest.fail("distance computation preceded control validation"),
     )
 
-    with pytest.raises(ValueError, match="pam_n_init"):
+    with pytest.raises(TypeError, match="unexpected keyword argument 'pam_n_init'"):
         seqclararange(
             _toy_sequences(),
             R=1,

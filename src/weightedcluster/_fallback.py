@@ -21,10 +21,14 @@ from ._quality_contract import (
     aggregate_observation_silhouettes,
     cluster_asw_core_compatible,
     finite_distance_squares_need_scaling,
+    finite_joint_moments_need_scaling,
     finite_pair_masses_need_scaling,
     relative_finite_distance_matrix,
+    require_symmetric_kernel_distance,
+    validate_kernel_count,
     validate_kernel_distance,
     validate_kernel_labels,
+    validate_kernel_seed,
     validate_kernel_weights,
 )
 
@@ -232,8 +236,12 @@ def weighted_medoids(
     """
     D = validate_kernel_distance(D)
     N = D.shape[0]
-    if not (2 <= int(k) <= N):
+    k = validate_kernel_count(k, "k")
+    max_iter = validate_kernel_count(max_iter, "max_iter")
+    n_init = validate_kernel_count(n_init, "n_init")
+    if not (2 <= k <= N):
         raise ValueError("k out of range")
+    random_state = validate_kernel_seed(random_state)
     w = validate_kernel_weights(weights, expected_n=N)
     if _pam_requires_exact_objectives(D, w):
         return _weighted_medoids_exact(
@@ -669,7 +677,8 @@ def _cluster_quality_from_arrays(
         active_indices = np.flatnonzero(positive)
         active_distances = matrix[np.ix_(active_indices, active_indices)]
         distance_range_loss = finite_distance_squares_need_scaling(active_distances)
-        if pair_range_loss or distance_range_loss:
+        joint_range_loss = finite_joint_moments_need_scaling(matrix, w)
+        if pair_range_loss or distance_range_loss or joint_range_loss:
             stats.update(_exact_pair_rank_statistics(matrix, labels0, w))
     asw, asww, asw_by_cluster, asww_by_cluster = cluster_asw_core_compatible(matrix, labels0, w)
     stats["ASW"] = float(asw)
@@ -686,6 +695,7 @@ def cluster_quality(
 ) -> tuple[dict[str, float], dict[int, float], dict[int, float]]:
     """Validated direct ten-statistic kernel matching WeightedCluster's core."""
     matrix = validate_kernel_distance(D)
+    require_symmetric_kernel_distance(matrix)
     labels0 = validate_kernel_labels(labels, expected_n=matrix.shape[0])
     w = validate_kernel_weights(weights, expected_n=matrix.shape[0])
     return _cluster_quality_from_arrays(
@@ -738,8 +748,10 @@ def cluster_quality_r_permissive(
     if validated_domain and np.any(w > 0.0):
         active_indices = np.flatnonzero(w > 0.0)
         active_distances = ranking_matrix[np.ix_(active_indices, active_indices)]
-        if finite_pair_masses_need_scaling(w) or finite_distance_squares_need_scaling(
-            active_distances
+        if (
+            finite_pair_masses_need_scaling(w)
+            or finite_distance_squares_need_scaling(active_distances)
+            or finite_joint_moments_need_scaling(ranking_matrix, w)
         ):
             stats.update(_exact_pair_rank_statistics(ranking_matrix, labels0, w))
         from .quality import (

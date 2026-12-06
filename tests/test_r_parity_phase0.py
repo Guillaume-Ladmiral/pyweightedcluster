@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from tests.r_parity_utils import fail_or_skip, fail_parity
+from tests.r_parity_utils import fail_or_skip, fail_parity, parity_values_match
 from weightedcluster import as_clustrange, wcClusterQuality, wcKMedoids, wcSilhouetteObs
 
 pytest_plugins = ["tests.r_parity_utils"]
@@ -22,13 +22,24 @@ def canonical_partition(labels: np.ndarray) -> tuple[tuple[int, ...], ...]:
 def _check_close(
     py_v: float, r_v: float, *, metric: str, atol: float = 1e-6, rtol: float = 1e-5
 ) -> None:
-    if np.isfinite(py_v) and np.isfinite(r_v) and np.isclose(py_v, r_v, atol=atol, rtol=rtol):
-        return
-    if (not np.isfinite(py_v)) and (not np.isfinite(r_v)):
+    # Exact non-finite semantics (2026-11-22 integrated audit, M28): any two
+    # non-finite values used to pass, so inf against -inf or NaN matched.
+    if parity_values_match(py_v, r_v, atol=atol, rtol=rtol):
         return
     fail_parity(
         f"Parity gap for {metric}: python={py_v:.12g}, r={r_v:.12g}, atol={atol}, rtol={rtol}"
     )
+
+
+def _required(values, key) -> float:
+    """Return a named statistic; one missing on either side fails (audit M28).
+
+    ``.get(key, np.nan)`` turned a statistic missing on both sides into a
+    matching NaN pair.
+    """
+    if key not in values:
+        fail_parity(f"statistic {key!r} is missing")
+    return float(values[key])
 
 
 def _check_matrix_close(
@@ -108,14 +119,14 @@ def test_phase0_parity_wckmedoids_partition_and_stats(r_parity_session):
         fail_parity(f"wcKMedoids partition mismatch: python={py_part}, r={r_part}")
 
     for key in REFERENCE_STATS:
-        py_v = float(py["stats"].get(key, np.nan))
-        r_v = float(r["stats"].get(key, np.nan))
+        py_v = _required(py["stats"], key)
+        r_v = _required(r["stats"], key)
         _check_close(py_v, r_v, metric=f"wcKMedoids.stats[{key}]")
 
     py_asw = np.full((2, 2), np.nan, dtype=float)
     for i, c in enumerate(sorted(py["ASW"])):
-        py_asw[i, 0] = float(py["ASW"].get(c, np.nan))
-        py_asw[i, 1] = float(py["ASWw"].get(c, np.nan))
+        py_asw[i, 0] = _required(py["ASW"], c)
+        py_asw[i, 1] = _required(py["ASWw"], c)
     _check_matrix_close(py_asw, r["asw"], label="wcKMedoids.ASW")
 
 
@@ -138,14 +149,14 @@ def test_phase0_parity_wcclusterquality_stats_and_asw(r_parity_session):
     r = r_parity_session.wc_cluster_quality(D, labels_1b, weights=weights)
 
     for key in REFERENCE_STATS:
-        py_v = float(py["stats"].get(key, np.nan))
-        r_v = float(r["stats"].get(key, np.nan))
+        py_v = _required(py["stats"], key)
+        r_v = _required(r["stats"], key)
         _check_close(py_v, r_v, metric=f"wcClusterQuality.stats[{key}]")
 
     py_asw = np.full((2, 2), np.nan, dtype=float)
     for i, c in enumerate((1, 2)):
-        py_asw[i, 0] = float(py["ASW"].get(c, np.nan))
-        py_asw[i, 1] = float(py["ASWw"].get(c, np.nan))
+        py_asw[i, 0] = _required(py["ASW"], c)
+        py_asw[i, 1] = _required(py["ASWw"], c)
     _check_matrix_close(py_asw, r["asw"], label="wcClusterQuality.ASW")
 
 
@@ -177,8 +188,8 @@ def test_phase0_direct_cluster_quality_backends_match_live_r(
 
     for key in REFERENCE_STATS:
         _check_close(
-            float(stats.get(key, np.nan)),
-            float(r["stats"].get(key, np.nan)),
+            _required(stats, key),
+            _required(r["stats"], key),
             metric=f"{backend}.cluster_quality[{key}]",
             atol=1e-10,
             rtol=1e-9,
@@ -215,8 +226,8 @@ def test_phase0_direct_cluster_quality_singleton_matches_live_r(r_parity_session
 
     for key in REFERENCE_STATS:
         _check_close(
-            float(stats.get(key, np.nan)),
-            float(r["stats"].get(key, np.nan)),
+            _required(stats, key),
+            _required(r["stats"], key),
             metric=f"{backend}.singleton.cluster_quality[{key}]",
             atol=1e-10,
             rtol=1e-9,
@@ -253,8 +264,8 @@ def test_phase0_zero_mass_cluster_quality_backends_match_live_r(r_parity_session
 
     for key in REFERENCE_STATS:
         _check_close(
-            float(stats.get(key, np.nan)),
-            float(expected["stats"].get(key, np.nan)),
+            _required(stats, key),
+            _required(expected["stats"], key),
             metric=f"{backend}.zero_mass.cluster_quality[{key}]",
             atol=1e-12,
             rtol=0.0,

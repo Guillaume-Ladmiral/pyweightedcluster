@@ -80,27 +80,36 @@ serialization omit those Python-only diagnostics.
 from weightedcluster import plot_clustassoc
 fig, ax = plot_clustassoc(assoc, stat="BIC", tooltip=False)
 fig, ax = plot_clustassoc(assoc, stat="Remaining", type="b", tooltip=False)
-ax.set_ylabel("Unexplained association")
+ax.get_ylabel()
 ```
 
 If you have `mplcursors` installed, hover tooltips will show `K` and the value.
 When `tooltip=True` (the default) but that optional package is unavailable, the
 plot is still returned and a `RuntimeWarning` states that tooltips are disabled;
 pass `tooltip=False` when hover interaction is not wanted.
-The explicit label in the second example is intentional: WeightedCluster 2.0's
-source looks up the legacy names `residualProp` and `residual`, so its
-documented `Unaccounted` and `Remaining` selections produce an `NA` y-axis
-label. The Python plot preserves that source behavior; set a label on the
+The y axis of the second example reads "Unexplained association", R's own
+title for `Remaining` ("Unreproduced proportion of the association" for
+`Unaccounted`). WeightedCluster 2.0's plot method looks those titles up under the
+legacy names `residualProp` and `residual`, so in R both selections get a blank
+(`NA`) y label; Python repairs that upstream defect. Set another label on the
 returned axis when desired.
 
 ## Categorical covariate
 
 ```{python}
 # docs-audit: sequential
-cov_cat = np.array(["A","A","A","B","B","B"])  # aligned with groups
+# Partly aligned with the groups: one case in each group has the other category.
+cov_cat = np.array(["A","A","B","B","B","A"])
 assoc_cat = clustassoc(rng, D, covar=cov_cat)
 fig, ax = plot_clustassoc(assoc_cat, stat="BIC", tooltip=False)
 ```
+
+A covariate that coincides exactly with a partition (for example `["A","A","A","B","B","B"]`
+against the two-cluster solution) makes the clustering and covariate terms collinear.
+The discrepancy terms that add no rank then have no test: `Unaccounted` and
+`Remaining` are `NaN` for those rows, and traminex's `dissmfacw` emits a `UserWarning`
+naming the terms. R reports a finite number of an arbitrary direction there; this
+port reports `NaN` deliberately (see `docs/R_MIGRATION_GUIDE.md`).
 
 ## Notes
 

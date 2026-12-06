@@ -22,18 +22,23 @@ ipynb-shell-interactivity: all
 
 ## What is Bootstrap Validation?
 
-Bootstrap validation is a statistical resampling technique used to assess the stability and reliability of clustering solutions. Instead of relying on a single clustering result from your full dataset, bootstrap validation:
+`bootclustrange()` resamples a **fixed partition**: it does not recluster. As in
+WeightedCluster's R function, it:
 
-1. Creates multiple subsamples from your data (with or without replacement)
-2. Computes clustering solutions on each subsample
-3. Evaluates quality metrics (ASW, CH, etc.) for each bootstrap sample
-4. Analyzes the distribution of these metrics across bootstrap samples
+1. Draws subsamples of the observations **without replacement**
+2. Keeps each clustering exactly as given and restricts it to the subsample
+3. Recomputes the quality indices (ASW, CH, etc.) of that fixed partition on each subsample
+4. Summarizes the distribution of these indices across subsamples
 
-This approach helps you understand:
+What this measures:
 
-- **Stability**: How consistent is your clustering solution across different subsets of data?
-- **Reliability**: Can you trust the quality metrics computed on your full dataset?
-- **Optimal K**: Which number of clusters produces the most stable and reliable results?
+- **Sampling variability of the quality indices** of the given partitions
+- **How sensitive the comparison across K is** to which observations are included
+
+What it does not measure: whether the clustering algorithm would find the same
+partition on other data. That needs reclustering, for example the iteration
+stability counts of `seqclararange(stability=True)` or the null-model comparison of
+`seqnullcqi`.
 
 ## Why Use bootclustrange?
 
@@ -49,7 +54,7 @@ The `bootclustrange()` function in weightedcluster extends standard clustering r
 Use bootstrap validation when:
 
 - Your dataset is large enough (N > 100 recommended, ideally N > 500)
-- You want to assess clustering stability before making decisions
+- You want to know how much the quality indices of a chosen partition vary with the sample
 - You need to compare multiple clustering methods or parameter settings
 - You're working with noisy or high-dimensional sequence data
 - You want to provide confidence intervals for quality metrics in publications
@@ -160,7 +165,7 @@ print("Bootstrap complete!")
 print(f"Available stats: {list(boot_result['boot'][2].keys())}")
 ```
 
-`bootclustrange()` always recomputes the baseline and bootstrap distance matrices from `seqdata`. The precomputed `diss` above is used only to build the initial `clustrange` object.
+`bootclustrange()` always recomputes the bootstrap distance matrices from `seqdata`, and by default also the full-data baseline. The Python-only full-data baseline (`additions["baseline_stats"]`) needs one N x N distance matrix, so its time and memory grow with the square of N; R computes distances only per replicate. Pass `compute_baseline=False` for large data. The precomputed `diss` above is used only to build the initial `clustrange` object.
 
 ## Interpreting Bootstrap Distributions
 
@@ -258,9 +263,11 @@ boot_random = bootclustrange(
 print("Random sampling complete")
 ```
 
-### Stratified Sampling (Clustering)
+### Stratified Sampling (Explicit Strata)
 
-Maintains cluster proportions from the highest K solution:
+With `sampling="strata"`, the draw keeps the proportions of the strata you pass, here
+the two-cluster solution. The default `sampling="clustering"` stratifies by the last
+clustering column (the highest K), as R does:
 
 ```{python}
 # docs-audit: expensive pair=boot-sampling-smoke
@@ -517,23 +524,21 @@ print(f"Speedup: {serial_time / parallel_time:.2f}x")
 
 ```{python}
 # docs-audit: expensive pair=boot-base-smoke
-# Parallel execution with progress monitoring (requires tqdm)
-try:
-    boot_progress = bootclustrange(
-        clustrange,
-        seqdata,
-        seqdist_args={"method": "HAM"},
-        R=100,
-        sample_size=80,
-        sampling="random",
-        parallel=True,
-        n_jobs=4,
-        progressbar=True,  # Show progress bar
-        random_state=42,
-    )
-    print("Bootstrap with progress bar complete!")
-except ImportError:
-    print("Install tqdm for progress bars: pip install tqdm")
+# Parallel execution with progress monitoring. Without tqdm installed
+# (pip install tqdm), progressbar=True emits a warning and runs without a bar.
+boot_progress = bootclustrange(
+    clustrange,
+    seqdata,
+    seqdist_args={"method": "HAM"},
+    R=100,
+    sample_size=80,
+    sampling="random",
+    parallel=True,
+    n_jobs=4,
+    progressbar=True,  # Show progress bar
+    random_state=42,
+)
+print("Bootstrap with progress bar complete!")
 ```
 
 ## Reporting Bootstrap Results
@@ -543,26 +548,26 @@ except ImportError:
 1. Bootstrap parameters: R, sample_size, sampling strategy
 2. Mean and std (or 95% CI) for key metrics at each K
 3. Visual representation (box plots or density plots)
-4. Stability assessment: "K=X showed low variance (std=Y) across R=Z bootstraps"
+4. Sampling variability: "for K=X the ASW of the fixed partition had std=Y across R=Z subsamples"
 
 **Example text:**
-> "Clustering stability was assessed using bootstrap validation with R=500 resamples
-> of size n=1000, using stratified sampling to maintain cluster proportions. For K=3,
-> the average silhouette width (ASW) was 0.45 ± 0.03 (mean ± std), with 95% CI [0.39, 0.51],
-> indicating a stable clustering solution."
+> "The sampling variability of the quality indices was assessed by recomputing them for
+> the fixed partitions on R=500 subsamples of size n=1000 drawn without replacement and
+> stratified by cluster. For K=3, the average silhouette width (ASW) was 0.45 ± 0.03
+> (mean ± std), 95% interval [0.39, 0.51]."
 
 # Summary
 
 **Key takeaways:**
 
-1. **Bootstrap validation** assesses clustering stability via resampling
+1. **`bootclustrange`** measures the sampling variability of quality indices for fixed partitions (no reclustering)
 2. **Use bootclustrange()** to get distributions of quality metrics
 3. **Choose sampling strategy** based on your data structure:
    - Random: General purpose
    - Clustering (stratified): Maintains cluster structure
    - Medoids: For CLARA-like algorithms
 4. **R ≥ 100** for reliable confidence intervals
-5. **Visualize** distributions to identify stable K values
+5. **Visualize** distributions to see how much each K's indices vary
 6. **Report** bootstrap statistics alongside point estimates
 
 **Next steps:**

@@ -37,6 +37,106 @@ recommendation. Possible recommendations:
 > See the full step-by-step `MIGRATION_PLAN.md` for the historical execution
 > record.
 
+## 2026-12-07 reviewed manifest update to traminex 0.3.0 (version only)
+
+The commitment moved from `2a66be25350d32e219e28599b28f6ee2e0781f06` to `d391c3e4a149916c0c15bf6601d6f760af6286a8`, the traminex 0.3.0
+release (owner's decision of 2026-12-07 to prepare new releases). No file under the sibling's `traminex/`
+changed between the two revisions: the release changes the version in `pyproject.toml` and documents. The
+85-path inventory and the aggregate SHA-256 `ffc8acf80593c5ac095d1109a508d01ee5cc2c8cd01a509c9444b60173bb2e80`
+are unchanged, recomputed from the new revision by the procedure in `docs/maintainers/README.md`; the
+distribution version moves from 0.2.3 to 0.3.0. With no delegated file changed, no consumer contract
+changed. The commitment first named `02c5ca76f6ec1051a059db673e2c50d039a00148`; the release commit became `d391c3e4` the same
+day, when traminex completed its 0.3.0 changelog, again with no package file changed.
+
+## 2026-12-06 reviewed manifest update to traminex 2a66be25
+
+The commitment moved from `5ecc8d89c57df9496740df906eeb53ada8c85c40` to
+`2a66be25350d32e219e28599b28f6ee2e0781f06`, the sibling's master after the 27-28 November 2026 repairs
+were merged on 2026-12-06, under the owner's rule of 2026-12-06 that the latest traminex is the family's
+reference and this package adapts to it. The revision still reports version 0.2.3; its package changes
+since `5ecc8d89` add one committed file, `_readonly.py`, and change 38. The inventory is now 85 paths,
+aggregate SHA-256 `ffc8acf80593c5ac095d1109a508d01ee5cc2c8cd01a509c9444b60173bb2e80`, recomputed by the
+procedure in `docs/maintainers/README.md` from a `git archive` of the clean revision (the same method
+reproduces the former digest exactly). No published traminex package contains this revision. The
+development environment installs the sibling checkout in editable mode again (family decision D5), which
+the import check then accepted only while the checkout's sources matched this commitment. Under a further
+approval of the owner on the same day, the import check changed (`CHANGELOG.md`, Unreleased): a traminex that
+differs from this commitment is used after a warning, and refused only with `WEIGHTEDCLUSTER_TRAMINEX_STRICT=1`.
+
+The delta was reviewed through traminex's record of behaviour changes to the objects this package
+consumes (`docs/CONSUMED_SURFACE.md` in the sibling) and measured:
+
+- **traminex's delta tests.** The 55 test files added or changed since `5ecc8d89` pass from a complete
+  export of `2a66be25` with this project's environment: 1,437 passed, 2 skipped.
+- **This package's outputs.** The 56 public calls of the 2026-11-23 comparison were run under both
+  revisions. 42 are identical and none changes between a result and a refusal. The comparison flagged
+  14 others, and a second comparison showed that none of their values changed. In 13 of them a flag
+  comes from the recording script, which records an object's attributes but skips names that begin with
+  an underscore. traminex now keeps a sequence object's IDs and weights under the private names
+  `_case_ids` and `_weight_bytes`, behind read-only properties, so the script no longer saw them. Read
+  through the public `ids` and `weights` properties, all 26 such fields (two in each of the 13) are
+  equal. In 3 (`seqpropclust` property tables, two of them among the 13), the comparison of mixed-type
+  tables does not count two empty values (NaN) as equal, so each table also fails against itself. Cell
+  by cell, none of their 68,360, 68,360 and 58,680 cells differs.
+- **This package's full suite.** Against the editable checkout, before the commit: 2,911 passed in the
+  ordinary run and 2,911 with `WC_PARITY_STRICT=1`, with the same 5 warnings as the family check of
+  2026-12-06 gave under `5ecc8d89`. One test needed a change. `test_attached_aggregate_weight_snapshot`
+  edited `seq.weights` in place, which traminex now refuses with a `ValueError` (traminex `15591634`); it
+  now confirms that refusal, replaces the weights through the validated setter, and still checks that
+  `wcAggregateCases` keeps the weights it was built from. No module of this package needed a change.
+- **Installs.** The verifier accepts the clean checkout. The sdist and the wheel each ship the JSON
+  commitment, byte for byte. A fresh editable install and an isolated wheel install, each with traminex
+  installed in editable mode from the checkout, pass the verifier.
+
+## 2026-11-23 reviewed manifest update to traminex 5ecc8d89
+
+The commitment moved from `2cbb3472736d0ccce32a291241983a12b8921122`, the traminex 0.2.3 release, to
+`5ecc8d89c57df9496740df906eeb53ada8c85c40`, the sibling's master after its 2026-11-22/23 integrated-audit
+repair, by the owner's instruction of 2026-11-23 to adapt to the current traminex. The revision still
+reports version 0.2.3; 79 of its commits touch `traminex/`, changing 46 committed files and adding one,
+`distances/_rectangular.py`. The inventory is now 84 paths, aggregate SHA-256
+`0c59a4fc427960386fda65671f9e3472d5b4b1755622da1dae9ffe66c1a43a35`, recomputed by the procedure in
+`docs/maintainers/README.md` from a `git archive` of the clean revision (the same method reproduces the
+former digest exactly; the live sibling tree gives the same new digest; no symlinks; `py.typed` is the
+only other file). No published traminex package contains this revision.
+
+The delta was reviewed through its commit messages and traminex's record of behaviour changes to the
+objects this package consumes (`docs/CONSUMED_SURFACE.md` in the sibling), and measured:
+
+- **traminex's delta tests.** The 102 test files added or changed since `2cbb3472` (1,341 tests) pass
+  from a complete export of `5ecc8d89` with this project's environment: 1,333 passed, 8 skipped.
+- **This package's outputs.** 56 public calls that reach traminex (CLARA with HAM, OM, LCS and DHD
+  and both norms, equal and variable lengths; `bootclustrange`; `seqnull` and `seqnullcqi` under five
+  models; `seqclustname`; `seqpropclust` with all properties; `wcPropertyClustering`; `as_seqtree`;
+  `clustassoc`; the quality functions; `wcAggregateCases`; `fuzzyseqplot`) were run under both revisions:
+  46 are identical, 10 differ, and none changes between a result and a refusal. The differences: a date
+  predictor's levels in a property tree are labelled with their dates, as R labels them (formerly their
+  nanosecond counts; traminex `acdb3186`), pinned by
+  `tests/test_traminex_5ecc8d89_consumer_contracts.py` against R's output (recorded from live R on
+  2026-11-23); the long-double sums of `dissassoc` and `disstree` change statistics, weights and gains
+  in the last bits (at most 3e-14 relative) and a permuted Levene statistic that is exactly 0/0 is now
+  NaN where rounding made it plus or minus infinity (traminex `3eb3f4d4`, `6c920685`; on exact
+  degenerate inputs both revisions equal R's Inf and NaN); and a split's `info` mapping carries
+  traminex's private `_rule_bounds` entry (traminex `6fce268a`). No reported p-value or partition
+  changed in these calls.
+- **This package's full suite.** Under the new revision three tests failed that passed under
+  `2cbb3472`. traminex now refuses duplicate sequence IDs and IDs that collide as R's
+  `as.character` text, as R refuses duplicate `row.names` (traminex `7bf5489b`, `bb20240a`).
+  `fuzzyseqplot` expands every sequence once per cluster, as R's
+  `seqdata[rep(1:nrow(seqdata), ncol(group)), ]` does, and had kept the repeated IDs; it now names
+  repeated rows as R's row selection does (`p1`, `p1.1`; live R) through traminex's
+  `traminex.sequences._selected_sequence_ids`. That helper is private: traminex exposes no public row
+  selection, and the exact-content commitment pins its source, so any change to it needs a reviewed
+  update like this one (handoff to traminex: publish a row-selection function). Of the two fuzzy
+  geometry tests that failed, one passes with that change alone; the other now expects the repeated
+  row's index-plot label `r1.1`, the name R's index plot also shows with `ytlab = "id"`. One test built a
+  sequence object with the IDs `1` and `"1"`, which traminex now refuses as R does; it now checks that
+  refusal and keeps non-colliding mixed IDs for its purpose.
+
+Observed and unchanged (both revisions, so not part of this update): a property-tree date predictor is
+split as an unordered factor, as in R, so the run time doubles with each further distinct date (20 rows:
+5.3 s in R, 23.6 s here); a column of Python `datetime.date` objects is refused by traminex's `disstree`.
+
 ## 2026-11-08 reviewed manifest update to traminex 0.2.3
 
 The commitment moved from sibling revision `2ed89d77a75d67a4ac319c05da463a1758244503` (0.2.2) to
@@ -121,15 +221,23 @@ The bare version floor is insufficient to identify delegated behavior:
 source while retaining version 0.0.8. pyweightedcluster now checks a
 symlink-free Python source inventory for the reviewed traminex revision
 recorded in `src/weightedcluster/_traminex_compatibility.json` — since the
-2026-11-08 updates above, an 83-file inventory of `2cbb3472736d0ccce32a291241983a12b8921122`
-with aggregate SHA-256
-`4a0a7a647903bc6d61bedc824ec35b2e1c4fb74a67e04c5fdd7f9085d2f3d99b`
-(from 2026-11-07 until the 0.2.3 update, `e2ccb374b64010843e58b334299f9902edada5e5056128567afa728bbe39aabb`; from 2026-09-06, `6e76440b8ed7fc4a1c885c78546425a877bac275`, aggregate SHA-256
+2026-12-07 update above, an 85-file inventory of `d391c3e4a149916c0c15bf6601d6f760af6286a8`
+(traminex 0.3.0) with aggregate SHA-256
+`ffc8acf80593c5ac095d1109a508d01ee5cc2c8cd01a509c9444b60173bb2e80`
+(the same inventory and digest as `2a66be25350d32e219e28599b28f6ee2e0781f06`, the commitment
+from 2026-12-06 until 2026-12-07; from 2026-11-23 until 2026-12-06, the 84-file inventory of `5ecc8d89c57df9496740df906eeb53ada8c85c40`, aggregate SHA-256
+`0c59a4fc427960386fda65671f9e3472d5b4b1755622da1dae9ffe66c1a43a35`;
+from 2026-11-08 until 2026-11-23, the 83-file inventory of the 0.2.3 release
+`2cbb3472736d0ccce32a291241983a12b8921122`, aggregate SHA-256
+`4a0a7a647903bc6d61bedc824ec35b2e1c4fb74a67e04c5fdd7f9085d2f3d99b`;
+from 2026-11-07 until the 0.2.3 update, `e2ccb374b64010843e58b334299f9902edada5e5056128567afa728bbe39aabb`; from 2026-09-06, `6e76440b8ed7fc4a1c885c78546425a877bac275`, aggregate SHA-256
 `d6eafe7300d36493d0f814692fe25e51fd5170036eea827305200e12832e5443`; originally `1ebb46cd94321feb5bed59c50a864f405a2f4c59`, aggregate SHA-256
 `f2e0e09e3ecf658089639e361c4a0e50d422e921b929919e2f46cfb414e95ea3`).
 The packaged manifest and verifier reject missing, extra, changed, or symlinked
-Python sources before any delegated traminex symbol is imported. Cache files,
-compiled artifacts, and distribution metadata do not enter the digest.
+Python sources before any delegated traminex symbol is imported. Caches, the
+`py.typed` marker and distribution metadata do not enter the digest; any other
+importable uncommitted file is refused, except traminex's own accelerator
+`_pb_kernels` at the package root (see `docs/maintainers/README.md`).
 Before/after open-file identities, pathname identities, and a final reinventory
 detect mutation overlapping verification. Success is a cached, point-in-time
 startup result; the provider is assumed stable afterward, and post-check
@@ -358,17 +466,15 @@ this table in the same commit.
 
 | R package | Version | Release date | Vendored at |
 |---|---|---|---|
-| TraMineR | **2.2-13** | 2025-12-14 | `PROJECT_TRAMINEX/SOURCES/TraMineR` (archive `SOURCES/TraMineR_2.2-13.tar.gz`) |
+| TraMineR | **2.2-14** | 2026-09-15 | `PROJECT_TRAMINEX/SOURCES/TraMineR` (archive `SOURCES/TraMineR_2.2-14.tar.gz`) |
 | TraMineRextras | **0.6.9** | 2026-06-20 | `PROJECT_TRAMINEX/SOURCES/TraMineRextras` (archive `SOURCES/TraMineRextras_0.6.9.tar.gz`) |
 | WeightedCluster | **2.0** | 2025-12-10 | `PROJECT_PY_WEIGHTEDCLUSTER/orig_R_pkg/WeightedCluster` (archive `orig_R_pkg/WeightedCluster_2.0.tar.gz`) |
 | rflexscan | not pinned (partial reference copy, no `DESCRIPTION`; wraps FleXScan 3.1.2) | — | `PROJECT_FLEXSCANX/RFLEXSCAN_ORIGINAL` |
 
-**Live oracle vs vendored archive (2026-09-21).** The table records the
-*vendored* sources. The **live companion oracle enforced by this project's
-parity tests is now TraMineR 2.2-14**. traminex's `master` still vendors
-2.2-13; its `SOURCES/TraMineR_2.2-14.tar.gz` exists on the unmerged branch
-`oracle-2214-remediation-20260920`. Update the TraMineR row to 2.2-14 when
-that branch lands, in the same commit that regenerates any affected goldens.
+**Verified 2026-11-12.** The sibling's current `SOURCES/TraMineR/DESCRIPTION`
+and `SOURCES/TraMineR_2.2-14.tar.gz` both record 2.2-14, matching the live
+companion oracle. The former September statement about an unmerged 2.2-14
+branch is superseded. No oracle, provider commitment or golden changed here.
 
 Notes:
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 from numbers import Real
 from statistics import NormalDist
 from typing import TYPE_CHECKING, Dict, List, Mapping, Optional, Sequence
@@ -7,6 +8,7 @@ from typing import TYPE_CHECKING, Dict, List, Mapping, Optional, Sequence
 import numpy as np
 import pandas as pd
 
+from ._utils import r_as_character, r_round
 from ._validation import validate_integer_control
 
 # For type hints without importing matplotlib at runtime
@@ -292,14 +294,9 @@ def clustrange_plot_data(
         selected_colors = list(col)[: len(names)]
 
     def _r_round(value: float) -> str:
-        numeric = float(value)
-        if np.isnan(numeric):
-            return "NaN"
-        if np.isposinf(numeric):
-            return "Inf"
-        if np.isneginf(numeric):
-            return "-Inf"
-        return format(float(np.round(numeric, 2)), "g")
+        # R pastes round(x, 2), i.e. as.character with 15 significant digits
+        # ("12345.68 / 1e+05"), not six (2026-11-22 integrated audit, L32/L33).
+        return r_as_character(r_round(float(value), 2))
 
     return {
         "kvals": kvals,
@@ -433,7 +430,11 @@ def print_bootclustrange(
         "row_names",
         [f"cluster{k}" for k in object.get("kvals", [])],
     )
-    result = BootClustrangePrintResult(table, index=row_names).round(digits_value)
+    # R 4.x round() on each value; pandas' scale-and-rint rounding differs on
+    # decimal ties such as 10.425 (2026-11-22 integrated audit, L33).
+    result = BootClustrangePrintResult(table, index=row_names).map(
+        lambda value: r_round(float(value), digits_value)
+    )
     result.visible = False
     return result
 
@@ -554,10 +555,9 @@ def plot_bootclustrange(
             _figure, ax = plt.subplots()
         ax.text(0.5, 0.5, f"No bootstrap data for {stat}", ha="center")
         return ax.figure, ax
-    if kind is None and isinstance(stat, str) and stat not in {"all", "noCH"}:
-        # Installed plot.clustrange drops a single selected column to a vector
-        # and then calls apply(), which raises this source-level error.
-        raise ValueError("dim(X) must have a positive length")
+    # Installed plot.clustrange drops a single selected column to a vector and
+    # fails in apply(); one statistic given as a string is plotted like a
+    # one-element list here (2026-11-22 integrated audit, L34; declared).
 
     semantic_object = boot_obj
     if not isinstance(boot_obj.get("stats"), Mapping):
@@ -597,11 +597,15 @@ def _seqnullcqi_plot_data(
     kind: str = "line",
     type: Optional[str] = None,
     quant: float = 0.95,
-    norm: bool = False,
+    norm: bool = True,
     legendpos: str = "topright",
     alpha: float = 0.2,
 ):
-    """Return source-faithful semantic arrays for ``plot.seqnullcqi``."""
+    """Return source-faithful semantic arrays for ``plot.seqnullcqi``.
+
+    ``norm`` defaults to ``True``, as in R's ``plot.seqnullcqi`` and this
+    module's ``print_seqnullcqi`` (2026-11-22 integrated audit, M18).
+    """
     norm = _require_plot_bool(norm, name="norm")
     quant_value = _require_probability(quant, name="quant", endpoints=True)
     alpha_value = _require_probability(alpha, name="alpha", endpoints=True)
@@ -704,12 +708,15 @@ def plot_seqnullcqi(
     kind: str = "line",
     type: Optional[str] = None,
     quant: float = 0.95,
-    norm: bool = False,
+    norm: bool = True,
     legendpos: str = "topright",
     alpha: float = 0.2,
     ax: Optional["plt.Axes"] = None,
 ):
-    """Render the semantic translation of WeightedCluster ``plot.seqnullcqi``."""
+    """Render the semantic translation of WeightedCluster ``plot.seqnullcqi``.
+
+    Values are normalized by default (``norm=True``), as in R.
+    """
     import matplotlib.pyplot as plt
 
     data = _seqnullcqi_plot_data(
@@ -858,19 +865,9 @@ class SeqNullCQIPrintResult(pd.DataFrame):
 
 
 def _r_round_string(value: float, digits: int) -> str:
-    numeric = float(value)
-    if np.isnan(numeric):
-        return "NaN"
-    if np.isposinf(numeric):
-        return "Inf"
-    if np.isneginf(numeric):
-        return "-Inf"
-    rounded = round(numeric, int(digits))
-    if rounded == 0:
-        rounded = 0.0
-    rendered = format(rounded, f".{max(0, int(digits))}f")
-    rendered = rendered.rstrip("0").rstrip(".")
-    return rendered or "0"
+    # R: as.character(round(x, digits)). Stripping trailing zeros turned 10
+    # into "1" for digits = 0 (2026-11-22 integrated audit, L26).
+    return r_as_character(r_round(float(value), int(digits)))
 
 
 def _seqnullcqi_header_value(value: object) -> str:
@@ -1098,8 +1095,21 @@ def plot_seqclararange_stability(
     ----------
     sc_obj : dict
         seqclararange output object.
-    ax : None | sequence of 2 matplotlib Axes
-        If provided, must be `(ax1, ax2)` and both axes are reused.
+    stat : str, optional
+        One of R's ``plot.seqclararange`` modes (``"CQI"``, ``"CQImv"``,
+        ``"stability"``, ``"stabmean"``, ``"ari.boxplot"``) for a single panel;
+        ``None`` draws the counts and means pair.
+    norm : str
+        Normalization of the plotted values: ``"none"``, ``"range"``,
+        ``"zscore"`` or ``"zscoremed"``.
+    main : str, optional
+        Panel title (the mode's default title when ``None``).
+    xlab, ylab : str
+        Axis labels.
+    legendpos : str
+        matplotlib legend location.
+    ax : None | matplotlib Axes | sequence of matplotlib Axes
+        For the default pair, ``(ax1, ax2)``; for a ``stat`` mode, one Axes.
     """
     normalization = str(norm)
     if normalization not in {"none", "range", "zscore", "zscoremed"}:
@@ -1120,7 +1130,13 @@ def plot_seqclararange_stability(
             target = supplied[0]
             fig, own_fig = target.figure, False
         if str(stat) == "ari.boxplot":
-            target.boxplot(data["values"], labels=[str(k) for k in data["kvals"]])
+            # matplotlib 3.9 renamed ``labels`` to ``tick_labels`` and later
+            # versions refuse the old name (2026-11-22 integrated audit, L27).
+            tick_names = [str(k) for k in data["kvals"]]
+            if "tick_labels" in inspect.signature(target.boxplot).parameters:
+                target.boxplot(data["values"], tick_labels=tick_names)
+            else:
+                target.boxplot(data["values"], labels=tick_names)
         else:
             values = np.asarray(data["values"], dtype=float)
             for column, label in enumerate(data["series"]):

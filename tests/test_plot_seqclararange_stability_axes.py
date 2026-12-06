@@ -73,6 +73,10 @@ def test_plot_seqclararange_stability_uses_real_seqclararange_output():
         seqdist_args={"method": "HAM"},
         criteria="distance",
         stability=True,
+        # Each draw holds at least max(kvals) distinct cases: R stops when a draw
+        # has fewer (2026-11-22 integrated audit, M10), which these seeded
+        # random draws on four to six sequences sometimes did.
+        replay_samples=np.array([[0, 1, 2], [1, 2, 3], [0, 2, 3]]),
         random_state=7,
     )
     fig, (ax1, ax2) = plot_seqclararange_stability(out)

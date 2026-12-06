@@ -89,7 +89,7 @@ Minimizes within-cluster variance on the distance matrix via exact `ward.D2` upd
 
 - **Best for**: Balanced, interpretable cluster hierarchies
 - **Pros**: Produces well-balanced dendrograms
-- **Cons**: Exact Ward is still an O(N³) hierarchical method
+- **Cons**: Needs the full N × N matrix; time grows with N² (nearest-neighbour chain)
 - **Note**: `embed_then_ward=True` switches to an optional classical-MDS approximation mode
 
 ### DIANA (Divisive Analysis)
@@ -103,11 +103,14 @@ distance-based splinter, banner, and merge-order rules:
 
 ### Beta-Flexible Linkage
 
-Lance-Williams flexible-beta method (β=0.625):
+Lance-Williams flexible-beta method, as `cluster::agnes(method = "flexible",
+par.method = 0.625)`: the coefficient 0.625 is agnes's α, so β = 1 − 2α = −0.25:
 
-- **Best for**: Intermediate between single and complete linkage
+- **Best for**: A tunable alternative to the classical linkages; negative β makes the
+  method space-dilating (it favours compact groups), unlike space-contracting single
+  linkage
 - **Pros**: Adjustable agglomeration behavior
-- **Cons**: Computationally intensive (O(N³)), slow for N > 500
+- **Cons**: Computationally intensive (O(N³) in this implementation), slow for N > 500
 
 ## Partitioning Methods
 
@@ -208,13 +211,13 @@ The `allstats` key contains combined statistics across all methods:
 ```{python}
 # docs-audit: sequential
 # View structure of allstats
-print("\\nallstats columns:", list(result['allstats'].keys()))
+print("\nallstats columns:", list(result['allstats'].keys()))
 
-# Show first few rows (K=2 for each method)
+# Show the first rows: they run through K = 2 to 6 for the first method
 import pandas as pd
 
 allstats_df = pd.DataFrame(result['allstats'])
-print("\\nFirst 6 rows (K=2 for each method):")
+print("\nFirst 6 rows (first method, K = 2 to 6):")
 print(allstats_df.head(6)[['method', 'ngroup', 'ASW', 'CH', 'PBC']])
 ```
 
@@ -272,7 +275,8 @@ print("Optional Ward MDS mode enabled")
 **How it works:**
 1. Classical MDS embeds distance matrix into Euclidean space
 2. Ward linkage runs on embedded coordinates
-3. This is optional and slower than the default exact `ward.D2` distance-matrix path
+3. This is optional and adds an embedding step (an eigendecomposition of the N × N matrix)
+   before Ward; it does not reproduce the exact `ward.D2` distance-matrix result
 
 **When to use:**
 - You explicitly want classical MDS + Ward output
@@ -289,7 +293,7 @@ Different metrics emphasize different cluster properties:
 methods = ['average', 'complete', 'pam']
 k = 3
 
-print(f"\\nQuality metrics for K={k}:")
+print(f"\nQuality metrics for K={k}:")
 print(f"{'Method':<12} {'ASW':>8} {'CH':>10} {'PBC':>8}")
 print("-" * 40)
 
@@ -402,8 +406,9 @@ comp_result = wcCmpCluster(
 
 # Analyze ASW for K=3
 k = 3
-print(f"\\nK={k} ASW Comparison:")
-for method in ["pam", "average", "complete", "ward"]:
+print(f"\nK={k} ASW Comparison:")
+# The result stores Ward under its exact name, "ward.D2".
+for method in ["pam", "average", "complete", "ward.D2"]:
     if method in comp_result:
         k_idx = comp_result[method]['kvals'].index(k)
         asw = comp_result[method]['stats']['ASW'][k_idx]
@@ -431,7 +436,7 @@ link_result = wcCmpCluster(
 )
 
 # Compute std of ASW across K for each method
-print("\\nASW Stability (std across K=2-6):")
+print("\nASW Stability (std across K=2-6):")
 for method in linkages:
     if method in link_result:
         asw_values = link_result[method]['stats']['ASW']
@@ -486,7 +491,7 @@ career_result = wcCmpCluster(
     random_state=42,
 )
 
-print("\\nCareer data analysis complete")
+print("\nCareer data analysis complete")
 ```
 
 Analyze results:
@@ -495,12 +500,12 @@ Analyze results:
 # docs-audit: sequential
 # Find best method for K=3 (assuming 3 career patterns)
 k_target = 3
-print(f"\\nBest method for K={k_target} (career patterns):")
+print(f"\nBest method for K={k_target} (career patterns):")
 
 best_asw = -1
 best_method = None
 
-for method in ["pam", "average", "ward", "diana"]:
+for method in ["pam", "average", "ward.D2", "diana"]:
     if method in career_result:
         k_idx = career_result[method]['kvals'].index(k_target)
         asw = career_result[method]['stats']['ASW'][k_idx]
@@ -510,7 +515,7 @@ for method in ["pam", "average", "ward", "diana"]:
             best_asw = asw
             best_method = method
 
-print(f"\\nRecommendation: {best_method} (ASW={best_asw:.3f})")
+print(f"\nRecommendation: {best_method} (ASW={best_asw:.3f})")
 ```
 
 # Method-Specific Considerations
@@ -523,21 +528,22 @@ print(f"\\nRecommendation: {best_method} (ASW={best_asw:.3f})")
 | **Average** | General purpose, balanced clusters | Stable, robust | Can merge dissimilar items |
 | **Complete** | Tight, homogeneous clusters | Avoids chaining | Sensitive to outliers |
 | **Single** | Elongated, irregular shapes | Finds non-spherical clusters | Prone to chaining |
-| **Ward** | Balanced hierarchies | Interpretable dendrograms | Exact O(N³); optional MDS mode is slower |
+| **Ward** | Balanced hierarchies | Interpretable dendrograms | Full N × N matrix; optional MDS mode adds an embedding step |
 | **DIANA** | Top-down structure exploration | Reveals major splits | No observation weights |
-| **Flexible** | Intermediate behavior | Adjustable properties | Very slow (O(N³)) |
+| **Flexible** | Tunable (β = −0.25: space-dilating) | Adjustable properties | Slow (O(N³)) |
 
 ## Computational Considerations
 
-**Runtime comparison (rough order-of-growth, N=1000, K=2-10):**
+**Order of growth of each implementation** (measured times depend on N, data and
+hardware, so none are claimed here; `benchmarks/bench_linkage.py` measures Ward):
 
-| Method | Time Complexity | Relative Speed |
-|--------|----------------|----------------|
-| Single, Complete, Average | O(N² log N) | Fast (seconds) |
-| Ward (exact `ward.D2`) | O(N³) | Medium (tens of seconds) |
-| PAM | O(N² K iter) | Slow (minutes) |
-| DIANA | O(N² K) | Medium (tens of seconds) |
-| Flexible | O(N³) | Very slow (minutes) |
+| Method | Time complexity |
+|--------|----------------|
+| Single, Complete, Average | O(N²) (minimum spanning tree or nearest-neighbour chain) |
+| Ward (exact `ward.D2`) | O(N²) (nearest-neighbour chain; 0.013 s at N = 250 to 0.22 s at N = 2,000 in one audit measurement) |
+| PAM | O(K (N − K)²) per swap pass (textbook PAM) |
+| DIANA | O(N²) per split (textbook DIANA) |
+| Flexible | O(N³) |
 
 If you enable `embed_then_ward=True`, Ward adds an extra classical-MDS embedding step on top of the hierarchical run.
 
@@ -641,7 +647,7 @@ def evaluate_method(result, method, k, metrics=['ASW', 'CH', 'PBC']):
 
 # Evaluate all methods at K=3
 k = 3
-print(f"\\nMulti-metric evaluation at K={k}:")
+print(f"\nMulti-metric evaluation at K={k}:")
 for method in ["pam", "average", "complete"]:
     scores = evaluate_method(career_result, method, k)
     if scores:

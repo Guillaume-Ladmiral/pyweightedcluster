@@ -30,7 +30,8 @@ def test_ham_honors_substitution_costs_within_and_between_sets():
     [
         ({"method": "HAM", "metric": "hamming"}, "HAM"),
         ({"method": "OM", "sm": SM, "substitution_costs": SM.copy()}, "OM"),
-        ({"method": "OMSPELL", "timecost": 0.5, "time_cost": 0.5}, "OMSPELL"),
+        # OMspell needs explicit costs, as in R (2026-11-22 fix cycle, NEW-25).
+        ({"method": "OMSPELL", "sm": 2.0, "timecost": 0.5, "time_cost": 0.5}, "OMSPELL"),
         ({"method": "LCS", "norm": "maxlength"}, "LCS"),
         ({"method": "HAM", "normalize": True}, "HAM"),
     ],

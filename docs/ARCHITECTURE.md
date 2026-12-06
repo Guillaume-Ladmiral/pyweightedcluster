@@ -48,8 +48,9 @@
   coordinate-embedding route, which clusters embedded coordinates rather than a
   precomputed dissimilarity matrix. Hierarchy consumers cut by merge count, so
   valid centroid and median inversions remain usable.
-- `wcSilhouetteObs` is Python-only. The compiled, Numba, and pure-Python
-  weighted-silhouette kernels are private and do not back that public API.
+- `wcSilhouetteObs` is Python-only. Compiled quality computes silhouettes
+  inline; Numba and pure quality use the Python observation-silhouette path.
+  There are no separate weighted-silhouette kernels.
 - `seqnull` selection depends on its model and transition shape: selected
   state-independent and Markov/static user-position paths can use Numba, while
   spell and time-varying user-position paths use Python. It has no compiled
@@ -111,9 +112,9 @@ an R `rarcat` compatibility path. See
 ## Data/Label Conventions
 
 - Sequence arrays: integer-coded NumPy arrays.
-- Cluster labels exposed to users are 1-based for R compatibility.
-  `wcKMedoids` uses R's more specific representation: every value is the
-  one-based observation position of that row's medoid.
+- Cluster labels exposed to users follow R: hierarchical cuts give `1..K`, and
+  `wcKMedoids` and `wcKMedRange` give every row the one-based observation position
+  of its medoid (for example `[2, 2, 2, 5, 5, 5]`), not a cluster number.
 - Most complex outputs are dictionaries with stable keys (`kvals`, `clustering`, `stats`, etc.).
 
 ## Important Object Contracts
@@ -143,20 +144,34 @@ an R `rarcat` compatibility path. See
 ## Module Map
 
 (Completed to cover all 43 production modules by the 2026-09-02 audit,
-finding WC-090210.)
+finding WC-090210; the nine it later lacked and `_r_collation.py` were added on
+2026-11-23, finding L62 of the 2026-11-22 integrated audit. 44 modules.)
+
+- `__init__.py`: public package surface (`__all__`), version, backend report
+  (`get_backend_info`) and the import-time traminex compatibility check
 
 - `aggregate.py`: case aggregation utilities
 - `_backend_contract.py`: declarative capability registry behind
   `get_backend_info()['capabilities']` — implementations, public dispatch,
   selection timing, and the recorded non-selection decisions
 - `bayesian.py`: public lazy Bayesian RARCAT facade and stable frozen result
+- `_bayesian_rarcat_partition.py`: private predictor-independent partition
+  posterior (B2)
+- `_bayesian_rarcat_conditional.py`: private conditional categorical
+  posteriors per distinct partition (B3)
+- `_bayesian_rarcat_design.py`: private R-compatible model design for the
+  conditional fits (factor levels, coefficient names)
+- `_bayesian_rarcat_mixture.py`: private deterministic mixture integration and
+  typed result (B4)
+- `_bayesian_rarcat_storage.py`: private versioned persistence of the B4 result
 - `boot.py`: public `bootclustrange` orchestration, Traminex distance adapter,
   process worker wrapper, shared task dispatch, and runtime-context cleanup
 - `_boot_inputs.py`: private sequence/clustering coercion and initial validation
 - `_boot_controls.py`: private sampling, replay validation, and worker-context preparation
 - `_boot_result.py`: private bootstrap result/statistic assembly
-- `_boot_runtime.py`: private bootstrap worker context (the init/clear seam
-  shared by the serial path and spawned workers) and per-replicate execution
+- `_boot_runtime.py`: private bootstrap worker context (set only inside spawned
+  worker processes; the serial path binds each call's own context) and
+  per-replicate execution
 - `_constants.py`: shared tolerances, iteration defaults, and label-base
   constants
 - `clustassoc.py`: cluster-covariate association; discrepancy terms delegate
@@ -174,6 +189,8 @@ finding WC-090210.)
 - `_cmpcluster_result.py`: private comparison-family parameter and `allstats`
   result assembly
 - `fuzzy.py`: fuzzy/noise/possibilistic clustering variants
+- `_fastcluster_linkage.py`: R's `fastcluster::hclust` reproduced in Python
+  (nearest-neighbour chain and generic algorithms, R's tie conventions)
 - `_fallback.py`: pure-Python medoid and cluster-quality kernels — the
   validated direct kernels with exact range-risk statistics, the
   R-permissive public adapter, and the exact-dyadic objective helpers that
@@ -198,35 +215,49 @@ finding WC-090210.)
   ASW-through-`wcSilhouetteObs` bridge the Numba and validated pure tiers
   use, and the observation-silhouette aggregation the permissive kernel's
   range-risk route shares with them
+- `_r_collation.py`: R's C.UTF-8 (ICU root) string collation, shared by
+  case aggregation, Bayesian factor levels and plot panel order
 - `range.py`: clustrange assembly helpers
 - `seqclararange.py`: CLARA-based sequence clustering
 - `_seqclara_runtime.py`: private CLARA iteration runtime (aggregation,
   per-K execution, stability metrics)
+- `_seqdist.py`: sequence-distance adapter over traminex's public distance
+  functions (configuration, R norm vocabulary, void deletion)
 - `seqclustname.py`: public `seqclustname` medoid-based cluster naming
 - `seqnull.py`: null-model generation and null-CQI workflows
 - `schemas.py`: canonical result schemas and validators for clustrange/range/bootstrap outputs
 - `seqtree.py`: tree conversion helpers
 - `_threads.py`: `limit_threads` context manager for native threadpool and
   environment limits (test- and benchmark-facing; no production caller)
-- `_traminex_compatibility.py`: the stdlib-only fail-closed import gate that
-  verifies the installed traminex provider against the packaged 79-file
-  Python-source commitment before any delegated import
+- `_traminex_compatibility.py`: the stdlib-only import check that compares
+  the installed traminex provider with the packaged 85-file Python-source
+  commitment before any delegated import; at import a different revision warns,
+  or is refused with `WEIGHTEDCLUSTER_TRAMINEX_STRICT=1`, an unsafe
+  installation is always refused, and a direct call refuses every difference
 - `_utils.py`: small shared helpers (seed derivation, weighted medoid
-  lookup, and the test-facing traminex delegation witness `pairwise_sum`)
+  lookup, R's `round`/`format`/`as.character` for printed output, the
+  independent-copy mixin of the result schemas, and the test-facing traminex
+  delegation witness `pairwise_sum`)
 - `_validation.py`: distance-matrix and argument validation plus
   merge-count linkage cutting
 
 ## Runtime Dependencies
 
 Required runtime:
+- `traminex` (approved sibling source commitment)
 - `numpy`
 - `pandas` (for some tabular outputs)
 - `scipy` (hierarchical clustering paths and distance-matrix helpers)
 
 Optional runtime extras:
-- `matplotlib` / `seaborn` (plotting)
-- `tqdm` (progress bars)
+- `plot`: `matplotlib` / `seaborn` (plotting) and `mplcursors` (hover tooltips in
+  `plot_clustassoc`; warns when absent)
+- `progress`: `tqdm` (progress bars)
+- `threads`: `threadpoolctl` (real limits on loaded native thread pools in
+  `limit_threads`; without it only environment variables are set, with a warning)
 - `numba` (optional acceleration for the operation-specific paths named above)
+- `strict`: `scikit-sparse`, test-time only (the CHOLMOD REML prototype test);
+  no module under `src/` imports it
 - `bayesian`: PyMC `>=6.0.1,<6.1.0`, ArviZ `>=1.2.0,<1.3.0`, and xarray
   `>=2026.4.0,<2026.5.0`, plus h5netcdf `>=1.8.1,<1.9.0` for the required
   private schema-v1 NetCDF round-trip and its HDF5 implementation h5py
@@ -243,6 +274,9 @@ new runtime ceiling or a requirement to install Numba.
 ## Performance Notes
 
 - `seqclararange` now reuses `wcClusterQuality` outputs to avoid duplicate internal-index recomputation in final quality assembly.
+- CLARA also reuses cached assignment distances for selected-run reporting and
+  retained medoid distances. Exact quality still requires a full square matrix
+  over distinct cases, regardless of `keep_diss` or stability controls.
 - Fallback `wcClusterQuality` computes `HC` from pairwise moments directly, avoiding temporary pair-array allocation.
 - The committed Phase 4 benchmark is local Ubuntu x86_64 evidence only, not hosted-wheel or aarch64 validation.
   It reports medians/IQRs and cold/warm

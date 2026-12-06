@@ -466,13 +466,18 @@ def test_equal_component_weighting_would_overweight_the_rare_partition():
 def test_weighted_empirical_quantile_is_stable_inverse_cdf_without_interpolation():
     b4 = _module()
     values = np.asarray([10.0, -2.0, 5.0, 5.0])
-    weights = np.asarray([0.1, 0.4, 0.2, 0.3])
+    # Binary-exact weights, so the boundaries 0.5 and 0.875 are reached exactly.
+    # The former decimal weights 0.1/0.4/0.2/0.3 sum to slightly more than one in
+    # binary64, so their "exact" decimal boundaries were not boundaries of the
+    # supplied weights; B4 now compares cumulative weights exactly (2026-11-22
+    # integrated audit, M23).
+    weights = np.asarray([0.125, 0.5, 0.25, 0.125])
 
     assert b4.weighted_empirical_quantile(values, weights, 0.03) == -2.0
-    assert b4.weighted_empirical_quantile(values, weights, 0.40) == -2.0
-    assert b4.weighted_empirical_quantile(values, weights, 0.41) == 5.0
-    assert b4.weighted_empirical_quantile(values, weights, 0.90) == 5.0
-    assert b4.weighted_empirical_quantile(values, weights, 0.91) == 10.0
+    assert b4.weighted_empirical_quantile(values, weights, 0.50) == -2.0
+    assert b4.weighted_empirical_quantile(values, weights, 0.51) == 5.0
+    assert b4.weighted_empirical_quantile(values, weights, 0.875) == 5.0
+    assert b4.weighted_empirical_quantile(values, weights, 0.876) == 10.0
 
 
 @pytest.mark.parametrize("quantile", [-0.01, 1.01, np.nan, True])

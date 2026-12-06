@@ -20,6 +20,11 @@ ipynb-shell-interactivity: all
 
 This vignette demonstrates seqclararange with weighted subsampling and multiple criteria.
 
+The current exact quality report computes a square distance matrix over distinct
+aggregated cases, even with `keep_diss=False` and stability disabled. Sampling
+reduces the clustering search; quadratic quality storage still limits large runs.
+Reporting and retained medoid distances reuse the selected iteration's distances.
+
 ```{python}
 # docs-audit: sequential id=seqclararange-smoke
 import numpy as np

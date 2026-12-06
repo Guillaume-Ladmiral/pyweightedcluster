@@ -11,6 +11,7 @@ from pathlib import Path
 from threading import Barrier
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from weightedcluster import _bayesian_rarcat_mixture as b4
@@ -110,6 +111,36 @@ def test_tagged_scalar_codec_round_trips_python_and_numpy_identity(value):
         assert decoded.dtype == value.dtype
 
 
+def test_schema_v1_restores_inferred_strings_in_axes_categories_and_series(tmp_path):
+    frame = pd.DataFrame(
+        {
+            "text": ["z", np.nan],
+            "group": pd.Categorical(["b", "a"], categories=["b", "a"], ordered=True),
+        },
+        index=pd.Index(["left", "right"], name="case"),
+    )
+    frame["text"] = frame["text"].astype(object)
+    encoded = storage._WriteContext(tmp_path).encode(frame)
+    # These are the dtype fields recorded by a pandas 3 schema-v1 writer.
+    encoded["index"]["dtype"] = encoded["columns"]["dtype"] = "str"
+    encoded["series"][0]["dtype"] = encoded["series"][1]["categories_dtype"] = "str"
+    allowed = {p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*.npy")}
+    restored = storage._ReadContext(tmp_path, allowed_paths=allowed).decode(encoded)
+    assert list(restored.index) == ["left", "right"] and restored.index.name == "case"
+    assert list(restored.columns) == ["text", "group"]
+    assert restored["text"].iloc[0] == "z" and np.isnan(restored["text"].iloc[1])
+    assert restored["group"].cat.ordered and list(restored["group"].cat.categories) == ["b", "a"]
+    # pandas 2.2 predates the explicit NaN-string dtype available since 2.3.
+    expected = "object" if pd.__version__.split(".")[:2] == ["2", "2"] else "str"
+    for axis in (
+        restored.index,
+        restored.columns,
+        restored["text"],
+        restored["group"].cat.categories,
+    ):
+        assert str(axis.dtype) == expected
+
+
 def test_tagged_scalar_codec_has_no_bool_int_float_string_or_numpy_collisions():
     values = [1, "1", True, 1.0, np.int64(1), np.float32(1.0), np.str_("1")]
     encoded = [json.dumps(storage._encode_scalar(value), sort_keys=True) for value in values]
@@ -121,6 +152,7 @@ def test_tagged_scalar_codec_has_no_bool_int_float_string_or_numpy_collisions():
         storage._decode_scalar({"tag": "invented"})
 
 
+@pytest.mark.qualified_bayesian
 def test_private_bundle_round_trips_complete_typed_state_and_datatrees(phase_pair, tmp_path):
     result = b4.integrate_conditional_posteriors(*phase_pair, parallel=True, n_jobs=2)
     bundle = tmp_path / "b4-result"
@@ -237,6 +269,7 @@ def test_writer_refuses_blocked_nonfinite_missing_parent_existing_and_symlink_de
 @pytest.mark.parametrize(
     "corruption", ["hash", "missing", "extra", "schema", "traversal", "symlink"]
 )
+@pytest.mark.qualified_bayesian
 def test_reader_rejects_manifest_and_payload_corruption(phase_pair, tmp_path, corruption):
     result = b4.integrate_conditional_posteriors(*phase_pair)
     bundle = tmp_path / f"bundle-{corruption}"
@@ -271,6 +304,7 @@ def test_reader_rejects_manifest_and_payload_corruption(phase_pair, tmp_path, co
         storage.read_bayes_rarcat_result(bundle)
 
 
+@pytest.mark.qualified_bayesian
 def test_reader_rejects_noncanonical_and_duplicate_key_json(phase_pair, tmp_path):
     result = b4.integrate_conditional_posteriors(*phase_pair)
     bundle = tmp_path / "bundle-json"
@@ -288,6 +322,7 @@ def test_reader_rejects_noncanonical_and_duplicate_key_json(phase_pair, tmp_path
 
 
 @pytest.mark.parametrize("corruption", ["shape", "dtype", "truncated_tree", "metadata_json"])
+@pytest.mark.qualified_bayesian
 def test_reader_rejects_rehashed_structural_payload_corruption(phase_pair, tmp_path, corruption):
     result = b4.integrate_conditional_posteriors(*phase_pair)
     bundle = tmp_path / f"bundle-structural-{corruption}"
@@ -317,6 +352,7 @@ def test_reader_rejects_rehashed_structural_payload_corruption(phase_pair, tmp_p
         storage.read_bayes_rarcat_result(bundle)
 
 
+@pytest.mark.qualified_bayesian
 def test_reader_rejects_a_symlinked_bundle_root(phase_pair, tmp_path):
     result = b4.integrate_conditional_posteriors(*phase_pair)
     bundle = tmp_path / "real-bundle"
@@ -328,9 +364,12 @@ def test_reader_rejects_a_symlinked_bundle_root(phase_pair, tmp_path):
         storage.read_bayes_rarcat_result(link)
 
 
-def test_writer_failure_is_atomic_and_preserves_its_temporary_directory_in_place(
+def test_writer_failure_is_atomic_and_removes_only_its_own_temporary_directory(
     phase_pair, tmp_path, monkeypatch
 ):
+    # Since finding L48 of the 2026-11-22 integrated audit, a pre-publication
+    # failure removes the writer's own temporary directory (identity-checked);
+    # an unrelated entry with a similar name is never touched.
     result = b4.integrate_conditional_posteriors(*phase_pair)
     unrelated = tmp_path / ".bundle.tmp-unrelated"
     unrelated.mkdir()
@@ -345,11 +384,7 @@ def test_writer_failure_is_atomic_and_preserves_its_temporary_directory_in_place
 
     assert not destination.exists()
     assert unrelated.is_dir()
-    preserved = [path for path in tmp_path.glob(".bundle.tmp-*") if path != unrelated]
-    assert len(preserved) == 1
-    assert sorted(path.name for path in tmp_path.iterdir()) == sorted(
-        [unrelated.name, preserved[0].name]
-    )
+    assert sorted(path.name for path in tmp_path.iterdir()) == [unrelated.name]
 
 
 def test_noreplace_publication_moves_an_absent_directory_atomically(tmp_path, monkeypatch):
@@ -485,9 +520,11 @@ def test_postpublication_failure_preserves_original_exception_and_notes_path(tmp
     assert destination.is_dir()
 
 
-def test_prepublication_write_failure_preserves_original_exception_and_notes_path(
+def test_prepublication_write_failure_preserves_original_exception_and_cleans_up(
     phase_pair, tmp_path, monkeypatch
 ):
+    # The original exception is preserved; the writer's own temporary directory is
+    # removed rather than noted (2026-11-22 integrated audit, L48).
     result = b4.integrate_conditional_posteriors(*phase_pair)
     destination = tmp_path / "bundle"
     original_error = ValueError("forced temporary validation failure")
@@ -500,12 +537,9 @@ def test_prepublication_write_failure_preserves_original_exception_and_notes_pat
     with pytest.raises(ValueError) as exc_info:
         storage.write_bayes_rarcat_result(result, destination)
 
-    artifact = next(tmp_path.glob(".bundle.tmp-*"))
     assert exc_info.value is original_error
-    assert exc_info.value.__notes__ == [
-        "Failure handling left the pathname untouched after observing the "
-        f"writer artifact at {artifact}; its identity may change concurrently"
-    ]
+    assert list(tmp_path.glob(".bundle.tmp-*")) == []
+    assert not hasattr(exc_info.value, "__notes__")
 
 
 def test_postpublication_failure_never_deletes_an_unrelated_replacement(tmp_path, monkeypatch):
@@ -716,6 +750,7 @@ def test_failure_disposition_performs_no_second_rename(tmp_path, monkeypatch):
     assert list(tmp_path.glob(".destination.failed-*")) == []
 
 
+@pytest.mark.qualified_bayesian
 def test_writer_outer_cleanup_leaves_recreated_temporary_path_untouched(
     phase_pair, tmp_path, monkeypatch
 ):

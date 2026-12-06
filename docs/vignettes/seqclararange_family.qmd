@@ -36,7 +36,7 @@ X = np.array([
 fam = seqclararange_family(
     X,
     R=10,
-    sample_size=4,
+    sample_size=12,
     kvals=[2, 3],
     seqdist_args={"method": "HAM"},
     method="crisp",

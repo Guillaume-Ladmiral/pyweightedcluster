@@ -26,14 +26,25 @@ from .kmedoids import wcKMedoids
 _FLOAT_ATOL = 1e-12
 _FLOAT_RTOL = 1e-12
 
-# Largest partition mass at or above which the typology-uncertainty term is
-# reported as negligible rather than absent.  This is a communication
-# threshold, not a gate: it changes no reported number, no status and no
-# diagnostic verdict.  0.95 is declared because the remaining partitions then
-# carry at most 5% of the posterior weight, and the 2026-08-25 audit measured
-# between-component shares of 0.06%-3.1% of total variance at largest masses
-# of 0.9375-0.9844 — that is, negligible throughout the range above it.
+# Largest partition mass at or above which the partition posterior is reported
+# as dominated by one partition.  This is a communication threshold, not a
+# gate: it changes no reported number, no status and no diagnostic verdict.
+# Mass alone does not bound a target's between-component variance or interval
+# width (the law of total variance needs the component means), so the warning
+# states only the mass concentration (2026-11-22 integrated audit, M24, which
+# corrected an earlier claim that the term is then negligible).
 NEGLIGIBLE_TYPOLOGY_MASS = 0.95
+
+
+def _dominated_mass_warning(largest_mass: float) -> list[str]:
+    """The dominated-mass warning, stating only what the masses support."""
+    return [
+        f"one partition holds mass {largest_mass:.6g} of the partition posterior, at or "
+        f"above the declared {NEGLIGIBLE_TYPOLOGY_MASS:g} threshold; the other partitions "
+        f"carry {1.0 - largest_mass:.6g} of it. Mass alone does not bound a target's "
+        "between-component variance or interval width: inspect each target's within- "
+        "and between-component variance and its interval"
+    ]
 
 
 @dataclass(frozen=True)
@@ -141,6 +152,16 @@ class AlignmentResult:
     unweighted_runner_up_margin: float
     unweighted_ambiguous: bool
     weighted_vs_unweighted_different: bool
+
+    def __setstate__(self, state: dict) -> None:
+        # Copying and unpickling restore fields without the constructor, and a
+        # restored array is writable; the B4 validator requires read-only arrays
+        # (L49), so a deep copy or pickle round trip was refused (review finding
+        # R1-5 of the 2026-11-22 fix cycle).
+        for name, value in state.items():
+            if isinstance(value, np.ndarray):
+                value.setflags(write=False)
+            object.__setattr__(self, name, value)
 
 
 @dataclass(frozen=True)
@@ -710,13 +731,14 @@ def align_partition(
     mapping = dict(weighted_mapping)
     aligned = np.asarray([mapping[value] for value in raw.tolist()], dtype=object)
     return AlignmentResult(
-        aligned=aligned,
+        # Read-only like every other result array (2026-11-22 audit, L49).
+        aligned=_readonly_array(aligned, dtype=object),
         raw_levels=raw_levels,
         reference_levels=reference_levels,
         weighted_mapping=weighted_mapping,
         unweighted_mapping=unweighted_mapping,
-        weighted_overlap=weighted_overlap,
-        unweighted_overlap=unweighted_overlap,
+        weighted_overlap=_readonly_array(weighted_overlap, dtype=np.float64),
+        unweighted_overlap=_readonly_array(unweighted_overlap, dtype=np.int64),
         weighted_assignment=weighted.assignment,
         unweighted_assignment=unweighted.assignment,
         weighted_best_score=weighted.best_score,
@@ -727,7 +749,11 @@ def align_partition(
         unweighted_runner_up_score=unweighted.runner_up_score,
         unweighted_runner_up_margin=unweighted.runner_up_margin,
         unweighted_ambiguous=unweighted.ambiguous,
-        weighted_vs_unweighted_different=(weighted.assignment != unweighted.assignment),
+        # An unweighted exact tie is broken arbitrarily, so it differing from the
+        # weighted mapping says nothing about the weighting (2026-11-22 audit, L50).
+        weighted_vs_unweighted_different=bool(
+            weighted.assignment != unweighted.assignment and not unweighted.ambiguous
+        ),
     )
 
 
@@ -859,12 +885,7 @@ def summarize_partition_posterior(
             "target, and every reported interval is conditional on that one partition"
         )
     elif largest_mass >= NEGLIGIBLE_TYPOLOGY_MASS:
-        warnings.append(
-            f"one partition holds mass {largest_mass:.6g} of the partition posterior, at or "
-            f"above the declared {NEGLIGIBLE_TYPOLOGY_MASS:g} threshold: the between-component "
-            "typology-uncertainty term is negligible and every reported interval is close to "
-            "conditional on that one partition"
-        )
+        warnings.extend(_dominated_mass_warning(largest_mass))
     if ambiguous_count:
         warnings.append(
             f"{ambiguous_count} of {B} weighted reference alignments were ambiguous within "

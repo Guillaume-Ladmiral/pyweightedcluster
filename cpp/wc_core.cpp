@@ -127,22 +127,33 @@ static std::pair<std::vector<int>, double> assign_and_objective(
 // PAM-like weighted k-medoids with SWAP improvements
 static py::tuple weighted_medoids(
     const py::array_t<double>& D,
-    int k,
+    py::object k_obj,
     py::object weights_obj,
-    int max_iter,
-    int n_init,
-    int random_state,
+    py::object max_iter_obj,
+    py::object n_init_obj,
+    py::object random_state_obj,
     py::object init_medoids_obj = py::none()
 ) {
+    // Common argument domains of the private medoid kernels (2026-11-22
+    // audit, L5): the pure kernel's validators decide, in the pure kernel's
+    // order, so bool, float, str and out-of-range integers are refused alike
+    // instead of by pybind11's conversion (independent review, R2-5).
     check_square(D);
+    py::module_ contract = py::module_::import("weightedcluster._quality_contract");
+    py::object validate_count = contract.attr("validate_kernel_count");
+    const int k = validate_count(k_obj, "k").cast<int>();
+    const int max_iter = validate_count(max_iter_obj, "max_iter").cast<int>();
+    const int n_init = validate_count(n_init_obj, "n_init").cast<int>();
     if (k < 2) throw std::invalid_argument("k must be >= 2");
     const py::ssize_t N = D.shape(0);
     if (k > N) throw std::invalid_argument("k cannot exceed N");
+    const long long random_state =
+        contract.attr("validate_kernel_seed")(random_state_obj).cast<long long>();
 
     std::vector<double> w = checked_weights(weights_obj, N);
 
     // RNG
-    std::mt19937_64 rng(static_cast<uint64_t>(random_state < 0 ? 0 : random_state));
+    std::mt19937_64 rng(static_cast<uint64_t>(random_state));
 
     std::vector<int> best_medoids;
     std::vector<int> best_labels;
@@ -237,12 +248,8 @@ static py::tuple weighted_medoids(
             // Initialize medoids by random unique indices
             std::vector<int> idx((size_t)N);
             std::iota(idx.begin(), idx.end(), 0);
-            if (random_state >= 0) {
-                std::shuffle(idx.begin(), idx.end(), rng);
-            } else {
-                // deterministic but still diverse with simple stride
-                std::rotate(idx.begin(), idx.begin() + (run % std::max(1, (int)N)), idx.end());
-            }
+            // Seeds are validated non-negative above (2026-11-22 audit, L5).
+            std::shuffle(idx.begin(), idx.end(), rng);
             medoids.assign(idx.begin(), idx.begin() + k);
         }
 
@@ -358,6 +365,23 @@ static py::tuple weighted_medoids(
 static py::tuple cluster_quality(const py::array_t<double>& D, py::object labels_obj, py::object weights_obj) {
     check_square(D);
     const py::ssize_t N = D.shape(0);
+    {
+        // The compiled and pure kernels read different triangles of an
+        // asymmetric matrix; both refuse it (2026-11-22 audit, L5). Same message
+        // as _quality_contract.require_symmetric_kernel_distance.
+        auto Ds = D.unchecked<2>();
+        for (py::ssize_t i = 0; i < N; ++i) {
+            for (py::ssize_t j = i + 1; j < N; ++j) {
+                const double a = Ds(i, j);
+                const double b = Ds(j, i);
+                if (a != b && !(std::isnan(a) && std::isnan(b))) {
+                    throw py::value_error(
+                        "the private quality kernels require a symmetric distance matrix; "
+                        "the public functions apply R's as.dist (lower-triangle) reading first");
+                }
+            }
+        }
+    }
     CheckedLabels checked = checked_labels(labels_obj, N);
     const std::vector<int>& labels = checked.values;
     const int k = checked.count;
@@ -392,6 +416,7 @@ static py::tuple cluster_quality(const py::array_t<double>& D, py::object labels
         std::isfinite(distance_scale) && distance_scale > 0.0 &&
         (minimum_positive_distance < square_min || distance_scale > square_max ||
          distance_exponent_spread_loss);
+    const double maximum_active_distance = distance_scale;
     if (!square_outside_range) distance_scale = 1.0;
 
     std::size_t positive_weight_count = 0;
@@ -428,7 +453,28 @@ static py::tuple cluster_quality(const py::array_t<double>& D, py::object labels
          minimum_positive_weight < pair_second_order_min ||
          maximum_positive_weight > pair_second_order_max ||
          pair_exponent_spread_loss);
-    bool exact_positive_fallback = square_outside_range || pair_mass_outside_range;
+    // Joint second moments w_i w_j d_ij^2 can leave binary64 range while the
+    // distance and weight checks each pass (2026-11-22 integrated audit, L1).
+    // Same exponent arithmetic as
+    // _quality_contract.finite_joint_moments_need_scaling.
+    bool joint_moment_outside_range = false;
+    if (positive_weight_count > 0 && positive_distance_count > 0 &&
+        std::isfinite(maximum_active_distance) && maximum_active_distance > 0.0) {
+        int w_low = 0, w_high = 0, d_low = 0, d_high = 0;
+        std::frexp(minimum_positive_weight, &w_low);
+        std::frexp(maximum_positive_weight, &w_high);
+        std::frexp(minimum_positive_distance, &d_low);
+        std::frexp(maximum_active_distance, &d_high);
+        const int headroom = static_cast<int>(
+            std::ceil(std::log2(4.0 * pair_count_bound * pair_count_bound)));
+        const int top = 2 * w_high + 2 * d_high;
+        const int bottom = 2 * w_low + 2 * d_low;
+        joint_moment_outside_range =
+            top + headroom >= std::numeric_limits<double>::max_exponent ||
+            bottom - 53 <= std::numeric_limits<double>::min_exponent;
+    }
+    bool exact_positive_fallback =
+        square_outside_range || pair_mass_outside_range || joint_moment_outside_range;
     for (double weight : w) {
         if (weight <= 0.0) continue;
         const double square = weight * weight;
@@ -623,8 +669,19 @@ static py::tuple cluster_quality(const py::array_t<double>& D, py::object labels
 
     py::dict asw;
     py::dict asw_w_dict;
+    // R's guard any(xtabs(weights ~ clustering) < 1) sums each cluster in
+    // extended precision and rounds once; the double running sums above give
+    // 0.9999999999999999 for ten weights of 0.1, which R counts as one
+    // (2026-11-22 integrated audit, M4). The Python callers apply the same
+    // guard with the same sequential long double sum
+    // (_quality_contract._r_double_sum; independent review, R2-4).
+    std::vector<long double> guard_sizes((size_t)k, 0.0L);
+    for (py::ssize_t i = 0; i < N; ++i) {
+        guard_sizes[(size_t)labels[(size_t)i]] += static_cast<long double>(w[(size_t)i]);
+    }
     const bool asw_undefined = std::any_of(
-        sizes.begin(), sizes.end(), [](double size) { return size < 1.0; }
+        guard_sizes.begin(), guard_sizes.end(),
+        [](long double size) { return static_cast<double>(size) < 1.0; }
     );
     for (int c = 0; c < k; ++c) {
         double sz = sizes[(size_t)c];

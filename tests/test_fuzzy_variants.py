@@ -74,7 +74,14 @@ def test_fuzzy_hncdd_zero_distance_handling():
     u0[2, 1] = 1.0
     out = fcmdd(D, u0, method="HNCdd", m=1.6, dnoise=0.9, max_iter=30)
     memb = out["memb"]
-    assert memb.shape[1] in (K, K + 1)
+    # Exact expectation (GAP-3 of the 2026-11-22 integrated audit; the former
+    # check accepted either width): HNCdd appends the noise column, the two
+    # identical points join the first medoid and the distinct point is its own
+    # medoid, all at distances below dnoise.
+    np.testing.assert_array_equal(
+        memb, np.array([[1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
+    )
+    assert out["mobileCenters"] == [0, 2]
 
 
 def test_fuzzy_hncdd_requires_dnoise():

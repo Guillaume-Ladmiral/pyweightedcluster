@@ -4,6 +4,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 import numpy as np
+import pandas as pd
 from traminex import STSList
 
 from ._seqdist import normalize_seqdist_config
@@ -21,9 +22,15 @@ class _BootInputs:
     R: int
     sample_size: int
     seqdist_args: dict[str, object]
+    # Structural end-of-sequence code of a variable-length STSList; traminex
+    # deletes it before each distance as TraMineR does (2026-11-22 audit, H1).
+    void_code: int | None = None
 
 
-def _coerce_sequence_matrix(seqdata: object) -> tuple[np.ndarray, np.ndarray | None]:
+def _coerce_sequence_matrix(
+    seqdata: object,
+) -> tuple[np.ndarray, np.ndarray | None, int | None]:
+    void_code: int | None = None
     if isinstance(seqdata, STSList):
         matrix = np.asarray(seqdata.data)
         weights = (
@@ -31,6 +38,7 @@ def _coerce_sequence_matrix(seqdata: object) -> tuple[np.ndarray, np.ndarray | N
             if getattr(seqdata, "weights", None) is None
             else np.asarray(seqdata.weights, dtype=float).reshape(-1).copy()
         )
+        void_code = None if seqdata.void_code is None else int(seqdata.void_code)
     else:
         matrix = np.asarray(seqdata)
         weights = None
@@ -38,13 +46,25 @@ def _coerce_sequence_matrix(seqdata: object) -> tuple[np.ndarray, np.ndarray | N
         raise ValueError("seqdata must be a two-dimensional sequence matrix")
     if matrix.shape[0] < 1:
         raise ValueError("seqdata must contain at least one sequence")
-    return matrix.copy(), weights
+    return matrix.copy(), weights, void_code
+
+
+def _complete_clustering_array(values: object) -> np.ndarray:
+    array = np.asarray(values)
+    # A list of strings and a missing float can become a text array with a
+    # literal "nan". Check the original values before accepting that coercion.
+    original = np.asarray(values, dtype=object) if array.dtype.kind in "US" else array
+    if pd.isna(original).any():
+        raise ValueError("clustering columns must not contain missing values")
+    return array
 
 
 def _mapping_columns(values: Mapping[str, object]) -> list[tuple[str, np.ndarray]]:
     column_names = getattr(values, "column_names", None)
     names = list(values) if column_names is None else [str(name) for name in column_names]
-    return [(str(name), np.asarray(values[str(name)]).reshape(-1).copy()) for name in names]
+    return [
+        (str(name), _complete_clustering_array(values[str(name)]).reshape(-1)) for name in names
+    ]
 
 
 def _coerce_clustering_columns(
@@ -83,16 +103,15 @@ def _coerce_clustering_columns(
         columns = _mapping_columns(object)
     elif hasattr(object, "columns") and hasattr(object, "__getitem__"):
         columns = [
-            (str(name), np.asarray(object[name]).reshape(-1).copy())
+            (str(name), _complete_clustering_array(object[name]).reshape(-1))
             for name in list(object.columns)
         ]
     else:
-        array = np.asarray(object)
+        array = _complete_clustering_array(object)
         if array.ndim != 2:
             raise ValueError("object must be a clustering frame or seqclararange result")
         columns = [
-            (f"column{index + 1}", array[:, index].reshape(-1).copy())
-            for index in range(array.shape[1])
+            (f"column{index + 1}", array[:, index].reshape(-1)) for index in range(array.shape[1])
         ]
 
     if not columns:
@@ -102,8 +121,6 @@ def _coerce_clustering_columns(
     for _name, labels in columns:
         if labels.size != n_obs:
             raise ValueError(f"clustering column has length {labels.size}, expected {n_obs}")
-        if np.any(np.asarray([value is None for value in labels], dtype=bool)):
-            raise ValueError("clustering columns must not contain missing values")
         kval = int(np.unique(labels).size)
         if kval < 1:
             raise ValueError("clustering columns must contain at least one cluster")
@@ -129,7 +146,7 @@ def _prepare_bootstrap_inputs(
     R: object,
     sample_size: object,
 ) -> _BootInputs:
-    sequence_matrix, attached_weights = _coerce_sequence_matrix(seqdata)
+    sequence_matrix, attached_weights, void_code = _coerce_sequence_matrix(seqdata)
     kvals, clustering, medoids = _coerce_clustering_columns(
         object,
         n_obs=int(sequence_matrix.shape[0]),
@@ -151,7 +168,7 @@ def _prepare_bootstrap_inputs(
     # Validate through the same alias/method contract as every other sequence
     # distance entry point while preserving bootclustrange's LCS default and
     # the caller spellings stored in the replay context.
-    normalize_seqdist_config(seqdist_config, default_method="LCS")
+    normalize_seqdist_config(seqdist_config, default_method="LCS", allow_named_costs=True)
     return _BootInputs(
         sequence_matrix=sequence_matrix,
         attached_weights=attached_weights,
@@ -161,4 +178,5 @@ def _prepare_bootstrap_inputs(
         R=R_int,
         sample_size=sample_size_int,
         seqdist_args=seqdist_config,
+        void_code=void_code,
     )

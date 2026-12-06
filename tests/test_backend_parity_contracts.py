@@ -295,8 +295,8 @@ def test_backend_parity_cluster_quality_core_vs_pure(key: str, weighted: bool):
     )
 
     _assert_close_or_nan(
-        float(stats_core.get(key, np.nan)),
-        float(stats_pure.get(key, np.nan)),
+        float(stats_core[key]),
+        float(stats_pure[key]),
         atol=1e-10,
         rtol=1e-9,
     )
@@ -322,8 +322,8 @@ def test_backend_parity_cluster_quality_numba_vs_pure(weighted: bool):
 
     for key in R_QUALITY_KEYS:
         _assert_close_or_nan(
-            float(stats_nb.get(key, np.nan)),
-            float(stats_pure.get(key, np.nan)),
+            float(stats_nb[key]),
+            float(stats_pure[key]),
             atol=1e-10,
             rtol=1e-9,
         )
@@ -336,7 +336,8 @@ def test_backend_parity_weighted_medoids_all_available_backends_align():
     results = _available_weighted_medoids_results(D=D, k=3, weights=weights)
 
     assert "pure" in results
-    assert len(results) >= 2
+    if len(results) < 2:
+        fail_or_skip("cross-backend comparison requires two installed implementations")
     for left, right in itertools.combinations(sorted(results), 2):
         labels_l, meds_l, obj_l = results[left]
         labels_r, meds_r, obj_r = results[right]
@@ -357,14 +358,15 @@ def test_backend_parity_cluster_quality_all_available_backends_align():
     )
 
     assert "pure" in results
-    assert len(results) >= 2
+    if len(results) < 2:
+        fail_or_skip("cross-backend comparison requires two installed implementations")
     for left, right in itertools.combinations(sorted(results), 2):
         stats_left, asw_left, asww_left = results[left]
         stats_right, asw_right, asww_right = results[right]
         for key in R_QUALITY_KEYS:
             _assert_close_or_nan(
-                float(stats_left.get(key, np.nan)),
-                float(stats_right.get(key, np.nan)),
+                float(stats_left[key]),
+                float(stats_right[key]),
                 atol=1e-10,
                 rtol=1e-9,
             )

@@ -538,6 +538,53 @@ def _validated_formula(formula: object) -> tuple[str, str, str]:
     return response, rhs, _translate_formula_rhs(rhs)
 
 
+def _refuse_non_hierarchical_factor_terms(design_info: object) -> None:
+    """Refuse a factor term that R codes with rank-deficient indicator columns.
+
+    R's ``model.matrix`` codes a categorical factor in a term by contrasts only
+    when the term without that factor is also in the formula, and otherwise by
+    one indicator per level. For ``1 + g:h`` that gives five columns of rank
+    four; patsy silently chooses a different full-rank coding, so the
+    coefficients would not mean what R's do, and R's coding cannot be fitted by
+    this full-rank estimator. A term is refused when R's coding has more
+    columns than patsy's; nested terms such as ``g + g:h`` code identically and
+    are kept (2026-11-22 integrated audit, L53).
+    """
+    terms = list(design_info.terms)
+    present = {frozenset(term.factors) for term in terms}
+    infos = design_info.factor_infos
+    # Without an intercept, R (and patsy) code the first categorical main effect
+    # with one indicator per level; it then spans the intercept, so later main
+    # effects use contrasts. Treating the empty margin as always absent refused
+    # full-rank designs such as ``0 + g + h`` (review finding R1-2 of the
+    # 2026-11-22 fix cycle).
+    intercept_spanned = frozenset() in present
+    for term in terms:
+        r_columns = 1
+        has_categorical = False
+        for factor in term.factors:
+            info = infos[factor]
+            if info.type != "categorical":
+                continue
+            has_categorical = True
+            levels = len(info.categories)
+            margin = frozenset(term.factors) - {factor}
+            margin_present = margin in present or (not margin and intercept_spanned)
+            r_columns *= levels - 1 if margin_present else levels
+        if has_categorical and len(term.factors) == 1:
+            intercept_spanned = True
+        if not has_categorical:
+            continue
+        span = design_info.term_name_slices[term.name()]
+        if r_columns > span.stop - span.start:
+            raise ValueError(
+                f"formula term {term.name()!r} lacks a lower-order term of one of its "
+                "categorical predictors; R codes it with rank-deficient indicator "
+                "columns, which this estimator cannot fit. Add the missing lower-order "
+                "term(s), for example the main effects"
+            )
+
+
 def _categorical_levels(series: pd.Series, *, name: str) -> tuple[object, ...]:
     if isinstance(series.dtype, pd.CategoricalDtype):
         levels = tuple(series.cat.categories.tolist())
@@ -709,7 +756,9 @@ def prepare_conditional_design(
         raw = np.asarray(observed_frame[name], dtype=float)
         mean = float(np.mean(raw))
         population_sd = float(np.std(raw, ddof=0))
-        constant_tolerance = np.finfo(float).eps * max(1.0, float(np.max(np.abs(raw))))
+        # Relative to the predictor's own magnitude: a floor of one made a
+        # varying predictor in small units look constant (2026-11-22 audit, L46).
+        constant_tolerance = np.finfo(float).eps * float(np.max(np.abs(raw)))
         if not np.isfinite(population_sd) or population_sd <= constant_tolerance:
             raise ValueError(f"constant continuous predictor is unsupported: {name}")
         scaled_frame[name] = (raw - mean) / population_sd
@@ -725,8 +774,23 @@ def prepare_conditional_design(
     design, design_info, ordered_positions, coordinates, term_labels, _ = _ordered_design(
         translated_rhs, design_frame
     )
+    _refuse_non_hierarchical_factor_terms(design_info)
     engine_labels = tuple(design_info.column_names[position] for position in ordered_positions)
     coefficient_coordinates = tuple(coordinates)
+    # Effects, summaries and target identifiers are keyed by coefficient name, so
+    # two design columns with one R name (a factor ``g`` with level ``b`` and a
+    # column ``gb``) would silently exchange coefficients. Refuse it before any
+    # sampling (2026-11-22 integrated audit, M22 and L47).
+    duplicated_names = sorted(
+        {name for name in coefficient_coordinates if coefficient_coordinates.count(name) > 1}
+    )
+    if duplicated_names:
+        raise ValueError(
+            "coefficient name(s) "
+            + ", ".join(repr(name) for name in duplicated_names)
+            + " would be produced by more than one design column; rename a predictor or "
+            "a factor level so that every coefficient name is unique"
+        )
     for index, coordinate in enumerate(coefficient_coordinates):
         if coordinate != "(Intercept)" and np.ptp(design[:, index]) <= np.finfo(float).eps:
             raise ValueError(f"constant predictor/design column is unsupported: {coordinate}")
@@ -1011,7 +1075,15 @@ def _frame_at_factor_level(
             raise ValueError(f"counterfactual boolean level for {predictor!r} was reordered")
         frame[predictor] = np.full(len(frame), bool(level), dtype=bool)
     else:
-        frame[predictor] = np.asarray([level] * len(frame), dtype=object)
+        # A factor given as strings, pandas ``string`` or object values keeps its
+        # complete level set in the design's own order. A one-value object column
+        # would let the design rebuild re-derive a single level from the rows and
+        # fail the patsy level check after sampling (2026-11-22 audit, H3).
+        frame[predictor] = pd.Categorical(
+            [level] * len(frame),
+            categories=list(levels),
+            ordered=False,
+        )
     return frame
 
 
@@ -1105,6 +1177,23 @@ def _checked_effect(
     )
 
 
+def effect_roundoff_scale(prepared: PreparedConditionalDesign, metadata: object) -> float:
+    """Factor by which an effect's zero-sum round-off is amplified.
+
+    An analytic derivative is divided by the predictor's population standard
+    deviation and a central difference by its denominator; a probability contrast
+    keeps the simplex round-off unamplified. B3 applies this scale to its zero-sum
+    tolerance, and B4 re-checks B3's arrays with the same scale (2026-11-22
+    integrated audit, M21: B4 used the unscaled tolerance and refused valid
+    small-unit predictors).
+    """
+    if metadata.method == "analytic_softmax":
+        return 1.0 / _scaling_transform(prepared, metadata.source_variable).population_sd
+    if metadata.method == "central_counterfactual":
+        return 1.0 / float(metadata.denominator)
+    return 1.0
+
+
 def compute_drawwise_effects(
     *,
     prepared: PreparedConditionalDesign,
@@ -1149,7 +1238,7 @@ def compute_drawwise_effects(
             # The standardized derivative is divided by the population standard
             # deviation above, so its zero-sum round-off is amplified by the
             # same factor.
-            roundoff_scale = 1.0 / transform.population_sd
+            roundoff_scale = effect_roundoff_scale(prepared, metadata)
         else:
             half_step = step_map[predictor]
             lower = prepared.observed_model_frame.copy(deep=True)
@@ -1177,7 +1266,7 @@ def compute_drawwise_effects(
             )
             # A central difference amplifies the two simplex round-off
             # residuals by 1/(2h).
-            roundoff_scale = 1.0 / metadata.denominator
+            roundoff_scale = effect_roundoff_scale(prepared, metadata)
         effects.append(
             _checked_effect(metadata, observation_effects, roundoff_scale=roundoff_scale)
         )
@@ -1350,6 +1439,21 @@ def evaluate_sampler_diagnostics(
     )
 
 
+def _lacks_representable_variation(values: np.ndarray) -> bool:
+    """True when draws vary by no more than round-off relative to their magnitude.
+
+    The former absolute test ``sd <= machine epsilon`` depended on the target's
+    units: rescaling a predictor by 2**70 left every standardized draw unchanged
+    yet classified its effect as constant (2026-11-22 integrated audit, L46). The
+    range is compared with a few units of round-off at the draws' own scale, so
+    exact constants (including all-zero structural targets) stay constant.
+    """
+    scale = float(np.max(np.abs(values))) if values.size else 0.0
+    if scale == 0.0:
+        return True
+    return float(np.ptp(values)) <= 4.0 * np.finfo(float).eps * scale
+
+
 def evaluate_monte_carlo_growth(values: object, *, mcse_mean: object) -> GrowthDiagnostic:
     """Compare first-half and complete retained draws for one scalar target."""
     draws = np.asarray(values, dtype=float)
@@ -1363,7 +1467,7 @@ def evaluate_monte_carlo_growth(values: object, *, mcse_mean: object) -> GrowthD
     posterior_sd = float(np.std(flattened, ddof=1))
     half_mean = float(np.mean(half))
     full_mean = float(np.mean(flattened))
-    constant = posterior_sd <= np.finfo(float).eps
+    constant = _lacks_representable_variation(flattened)
     if constant:
         change = float("inf")
         mcse_fraction = float("inf")
@@ -1561,7 +1665,7 @@ def summarize_target_draws(values: object, *, target_identifier: str) -> TargetS
         raise ValueError("summary target draws must be finite")
     flattened = draws.reshape(-1)
     posterior_sd = float(np.std(flattened, ddof=1))
-    constant = posterior_sd <= np.finfo(float).eps
+    constant = _lacks_representable_variation(flattened)
     if constant:
         mcse = bulk_ess = tail_ess = rhat = float("nan")
     else:
@@ -1694,6 +1798,15 @@ def run_prior_predictive(
     )
 
 
+class _ComponentStageError(Exception):
+    """A post-sampling component stage failed; ``reason`` names the stage."""
+
+    def __init__(self, reason: str, cause: BaseException) -> None:
+        super().__init__(f"{reason}: {type(cause).__name__}: {cause}")
+        self.reason = reason
+        self.cause = cause
+
+
 def fit_partition_component(
     *,
     prepared: PreparedConditionalDesign,
@@ -1721,16 +1834,24 @@ def fit_partition_component(
         )
         beta_full = np.asarray(posterior.posterior["beta_full"].values, dtype=float)
         probability = np.asarray(posterior.posterior["probability"].values, dtype=float)
-        effects = compute_drawwise_effects(
-            prepared=prepared,
-            beta_full=beta_full,
-            component_identifier=component_identifier,
-        )
-        coefficient_summaries, effect_summaries = _component_target_summaries(
-            prepared=prepared,
-            beta_full=beta_full,
-            effects=effects,
-        )
+        try:
+            effects = compute_drawwise_effects(
+                prepared=prepared,
+                beta_full=beta_full,
+                component_identifier=component_identifier,
+            )
+        except Exception as error:
+            # Name the post-sampling stage: the counterfactual designs and effects
+            # failed, not the sampler (2026-11-22 integrated audit, H3).
+            raise _ComponentStageError("effect_computation_exception", error) from error
+        try:
+            coefficient_summaries, effect_summaries = _component_target_summaries(
+                prepared=prepared,
+                beta_full=beta_full,
+                effects=effects,
+            )
+        except Exception as error:
+            raise _ComponentStageError("target_summary_exception", error) from error
         posterior_predictive = sample_component_posterior_predictive(
             model=model,
             posterior=posterior,
@@ -1883,6 +2004,11 @@ def fit_conditional_posteriors(
                 seeds=seeds,
             )
         except Exception as error:
+            stage_reason = "sampling_exception"
+            cause: BaseException = error
+            if isinstance(error, _ComponentStageError):
+                stage_reason = error.reason
+                cause = error.cause
             component = ComponentFitRecord(
                 component_index=component_index,
                 component_identifier=component_identifier,
@@ -1893,9 +2019,9 @@ def fit_conditional_posteriors(
                 seeds=seeds,
                 status="fail",
                 timing_seconds=time.perf_counter() - started,
-                failure_reasons=("sampling_exception",),
-                exception_type=type(error).__name__,
-                exception_message=str(error),
+                failure_reasons=(stage_reason,),
+                exception_type=type(cause).__name__,
+                exception_message=str(cause),
             )
         components.append(component)
     failures = tuple(component for component in components if component.status != "pass")

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import math
 import warnings
+from collections.abc import Mapping
 from typing import Any, Dict, Optional, Sequence
 
 import numpy as np
@@ -135,7 +136,8 @@ def _set_weightedcluster_split_schedule(root: Any) -> None:
 
 
 def _split_to_mapping(split: Any, columns: Sequence[str]) -> dict[str, Any]:
-    info = dict(split.info)
+    # Rule construction in traminex already consumed the numeric interval.
+    info = {key: value for key, value in split.info.items() if key != "_rule_bounds"}
     categorical = split.breaks is None
     labels = [] if split.labels is None else list(split.labels)
     index = None if split.index is None else np.asarray(split.index, dtype=int).copy()
@@ -314,6 +316,26 @@ def _leaf_membership(root: dict[str, Any], n_obs: int) -> np.ndarray:
     return fitted
 
 
+def _refuse_duplicated_property_names(
+    columns: Sequence[object], what: str = "property names"
+) -> None:
+    """Refuse repeated property names (2026-11-22 integrated audit, L40).
+
+    R's model formula keeps one term per name, so ``disstree`` silently uses
+    only the first of two same-named columns; pandas then failed here with an
+    ``AttributeError``. A clear refusal avoids silently dropping a column
+    (declared in docs/R_MIGRATION_GUIDE.md). ``what`` names the source of the
+    names, such as the state labels the property columns are named after.
+    """
+    names = [str(column) for column in columns]
+    counts: dict[str, int] = {}
+    for name in names:
+        counts[name] = counts.get(name, 0) + 1
+    duplicated = sorted(name for name, count in counts.items() if count > 1)
+    if duplicated:
+        raise ValueError(f"{what} must be unique; duplicated: " + ", ".join(duplicated))
+
+
 def wcPropertyClustering(
     diss: np.ndarray,
     properties,
@@ -325,6 +347,10 @@ def wcPropertyClustering(
     **kwargs,
 ) -> Dict:
     """Build an R-faithful property dissimilarity tree through traminex.
+
+    R's wrapper passes ``...`` to ``disstree``, so the defaults are R's:
+    ``R=1000`` permutations and ``pval=0.01`` (pass ``random_state`` for a
+    reproducible permutation test). Property names must be unique.
 
     The returned mapping preserves pyweightedcluster's historical dictionary
     interface. Its nodes and statistics are structural views of
@@ -357,6 +383,7 @@ def wcPropertyClustering(
     else:
         props_df = pd.DataFrame(properties)
     props_df = props_df.copy()
+    _refuse_duplicated_property_names(props_df.columns)
     for column in props_df.columns:
         if isinstance(props_df[column].dtype, pd.CategoricalDtype):
             props_df[column] = props_df[column].cat.remove_unused_categories()
@@ -370,8 +397,11 @@ def wcPropertyClustering(
         _pop_exclusive_alias(options, "max_depth", "maxdepth", default=5),
         name="max_depth",
     )
+    # R's wcPropertyClustering passes ``...`` to disstree, whose defaults are
+    # R = 1000 permutations and pval = 0.01 (propclustering.R:3). The former
+    # default of one permutation could not stop any split (2026-11-22 audit, M12).
     R = validate_integer_control(
-        _pop_exclusive_alias(options, "perm_R", "R", default=1),
+        _pop_exclusive_alias(options, "perm_R", "R", default=1000),
         name="R",
     )
     pval = float(options.pop("pval", 0.01))
@@ -438,7 +468,31 @@ _ALLOWED_SEQPROP_PROPERTIES = {
 }
 
 
-def _normalize_seqprop_properties(properties: Sequence[str]) -> list[str]:
+def _r_data_frame(values: object) -> "pd.DataFrame":
+    """Name unnamed columns as R's ``as.data.frame`` does (2026-11-22 audit, L37).
+
+    A matrix gets ``V1``, ``V2``, ...; a plain vector gets R's deparsed argument
+    name in ``seqpropclust``, ``other.prop``. Named inputs keep their names.
+    """
+    if isinstance(values, pd.DataFrame):
+        return values
+    if isinstance(values, pd.Series):
+        return values.to_frame(name="other.prop" if values.name is None else values.name)
+    if isinstance(values, Mapping):
+        return pd.DataFrame(values)
+    array = np.asarray(values)
+    if array.ndim == 1:
+        return pd.DataFrame({"other.prop": array})
+    frame = pd.DataFrame(array)
+    frame.columns = [f"V{index + 1}" for index in range(frame.shape[1])]
+    return frame
+
+
+def _normalize_seqprop_properties(properties: Sequence[str] | str) -> list[str]:
+    # R's ``"state" %in% properties`` treats one string as one name; iterating
+    # it gave "Unknown properties: a, e, s, t" (2026-11-22 audit, L39).
+    if isinstance(properties, str):
+        properties = [properties]
     out = [str(p).strip().lower() for p in properties]
     invalid = sorted({p for p in out if p not in _ALLOWED_SEQPROP_PROPERTIES})
     if invalid:
@@ -453,7 +507,16 @@ def _normalize_seqprop_properties(properties: Sequence[str]) -> list[str]:
 
 def _r_make_names(names: Sequence[str]) -> list[str]:
     """Translate property names like R ``make.names(..., unique=TRUE)``."""
-    import re
+    import ctypes
+
+    # R's UTF-8 name checks use the C locale's wide-character classes. ASCII
+    # regexes created phantom empty spell columns for valid French/Japanese
+    # state names; Python's Unicode numeric classes also differ from libc's.
+    libc = ctypes.CDLL(None)
+    is_alpha, is_alnum, is_digit = (libc.iswalpha, libc.iswalnum, libc.iswdigit)
+    for classifier in (is_alpha, is_alnum, is_digit):
+        classifier.argtypes = [ctypes.c_uint]
+        classifier.restype = ctypes.c_int
 
     reserved = {
         "if",
@@ -476,22 +539,42 @@ def _r_make_names(names: Sequence[str]) -> list[str]:
         "NA_complex_",
         "NA_character_",
     }
-    out: list[str] = []
-    counts: dict[str, int] = {}
-    for value in names:
-        original = str(value)
-        name = re.sub(r"[^0-9A-Za-z._]", ".", original)
-        if not re.match(r"^[A-Za-z]|^\.(?![0-9])", original):
+    originals = [str(value) for value in names]
+    translated: list[str] = []
+    for original in originals:
+        name = "".join(
+            character if character in "._" or is_alnum(ord(character)) else "."
+            for character in original
+        )
+        valid_start = bool(original) and (
+            is_alpha(ord(original[0]))
+            or (original[0] == "." and (len(original) == 1 or not is_digit(ord(original[1]))))
+        )
+        if not valid_start:
             name = "X" + name
         if name in reserved:
             name += "."
+        translated.append(name)
+
+    # make.names applies make.unique to unchanged names first, then converted
+    # names; make.unique reserves future names too: a,a,a.1 -> a,a.2,a.1.
+    reserved_names = set(translated)
+    used: set[str] = set()
+    out = [""] * len(translated)
+    counts: dict[str, int] = {}
+    for index in sorted(range(len(translated)), key=lambda i: originals[i] != translated[i]):
+        name = translated[index]
         base = name
         suffix = counts.get(base, 0)
-        while name in out:
-            suffix += 1
-            name = f"{base}.{suffix}"
+        if name in used:
+            while True:
+                suffix += 1
+                name = f"{base}.{suffix}"
+                if name not in reserved_names and name not in used:
+                    break
         counts[base] = suffix
-        out.append(name)
+        used.add(name)
+        out[index] = name
     return out
 
 
@@ -529,6 +612,11 @@ def _extract_seq_properties(
         _pd.Index(list(seqdata.ids)) if seqdata.ids is not None else _pd.RangeIndex(start=0, stop=N)
     )
     state_labels, label_by_code = _sequence_labels(seqdata)
+    # Property columns are named after the state labels and the sequence column
+    # labels; a repeated one made a dict silently drop or merge columns
+    # (independent review, R3-4), so both are refused as L40 refuses repeated
+    # property names.
+    _refuse_duplicated_property_names(state_labels, what="state labels")
     full_factor_levels = list(state_labels)
     for marker in (seqdata.nr, seqdata.void):
         if marker is not None and str(marker) not in full_factor_levels:
@@ -537,10 +625,19 @@ def _extract_seq_properties(
     groups: list[tuple[str, _pd.DataFrame]] = []
 
     if "state" in prop_set:
+        # R names the state properties after the sequence columns
+        # (``as.data.frame(seqdata)``), "T1", "T2", ... by default. A traminex
+        # STSList carries its column labels in ``xtlab`` (2026-11-22 audit, L37).
+        column_names = (
+            [str(label) for label in seqdata.xtlab]
+            if seqdata.xtlab is not None
+            else [f"T{t + 1}" for t in range(T)]
+        )
+        _refuse_duplicated_property_names(column_names, what="sequence column labels")
         state_columns: dict[str, Any] = {}
         for t in range(T):
             values = [label_by_code.get(int(code), str(code)) for code in X[:, t]]
-            state_columns[f"T{t + 1}"] = _pd.Categorical(
+            state_columns[column_names[t]] = _pd.Categorical(
                 values,
                 categories=full_factor_levels,
             )
@@ -726,8 +823,14 @@ def seqpropclust(
 ) -> Dict:
     """Build a property-based clustering tree from sequence-derived features.
 
-    Sequence-property extraction is governed by ``properties``,
-    ``pmin_support``, ``max_k``, and ``with_missing``. Former Python-only
+    Sequence-property extraction is governed by ``properties`` (a list of
+    family names, or one name as a string), ``pmin_support``, ``max_k``, and
+    ``with_missing``. As in R, the state properties are named after the
+    sequence columns (an ``STSList``'s ``xtlab``, a data frame's columns,
+    ``T1``, ``T2``, ... otherwise) and unnamed ``other_prop`` columns are
+    ``V1``, ``V2``, ...; duplicated property names are refused. The Python-only
+    ``weights=`` keyword applies to every input and takes precedence over weights
+    attached to an ``STSList``, as in ``wcAggregateCases``. Former Python-only
     feature controls that never affected runtime behavior have been removed;
     unknown keywords are rejected.
 
@@ -787,14 +890,34 @@ def seqpropclust(
     for flag_name in ("squared", "weighted"):
         if flag_name in kwargs and not isinstance(kwargs[flag_name], (bool, np.bool_)):
             raise TypeError(f"{flag_name} must be a boolean")
-    prop_list = _normalize_seqprop_properties(tuple(properties))
+    prop_list = _normalize_seqprop_properties(
+        properties if isinstance(properties, str) else tuple(properties)
+    )
     weights_for_sequence = kwargs.get("weights")
     if isinstance(seqdata, STSList):
         sequence_object = seqdata
+        if weights_for_sequence is not None:
+            # An explicit ``weights=`` wins over attached weights, as in
+            # wcAggregateCases; it was silently dropped for an STSList
+            # (2026-11-22 integrated audit, M13). R's seqpropclust has no
+            # weights argument: this keyword is a Python extension.
+            explicit = np.asarray(weights_for_sequence, dtype=float).reshape(-1)
+            if explicit.shape != (seqdata.nseq,):
+                raise ValueError("weights must contain one value per sequence")
+            sequence_object = seqdata.copy()
+            sequence_object.weights = explicit
     else:
+        # R's seqdef(data.frame) keeps the column names, which name the state
+        # properties (2026-11-22 integrated audit, L37).
+        column_labels = (
+            [str(column) for column in seqdata.columns]
+            if isinstance(seqdata, pd.DataFrame)
+            else None
+        )
         sequence_object = _traminex_seqdef(
             np.asarray(seqdata),
             weights=weights_for_sequence,
+            cnames=column_labels,
         )
 
     built_props = _extract_seq_properties(
@@ -806,7 +929,7 @@ def seqpropclust(
         force_group_prefix=other_prop is not None,
     )
 
-    other_df = None if other_prop is None else pd.DataFrame(other_prop)
+    other_df = None if other_prop is None else _r_data_frame(other_prop)
     if other_df is not None and other_df.shape[0] != sequence_object.nseq:
         raise ValueError("other_prop must have same number of rows as seqdata")
 
@@ -824,6 +947,7 @@ def seqpropclust(
 
     if props_df.shape[1] == 0 and not prop_list and other_df is None:
         raise ValueError("no sequence or user-defined properties were selected")
+    _refuse_duplicated_property_names(props_df.columns)
     if prop_only:
         return props_df
 
@@ -1057,15 +1181,20 @@ def dtlabels(tree: Dict):
 
 
 def dtprune(st: Dict, k: int, *, min_gain: float | None = None):
-    """Prune a property tree structurally to ``k`` scheduled leaves."""
+    """Prune a property tree structurally to ``k`` scheduled leaves.
+
+    As in R's ``dtprune``, a ``k`` at or above the number of leaves keeps the
+    whole tree (``info["prune"]`` records ``k``); only ``dtcut`` refuses ``k``
+    above the number of groups.
+    """
     k_int = validate_integer_control(k, name="k")
     if min_gain is not None and not np.isfinite(float(min_gain)):
         raise ValueError("min_gain must be finite")
     if k_int < 1:
         raise ValueError("k must be >= 1")
-    max_k = _count_leaves(st["root"])
-    if k_int > max_k:
-        raise ValueError(f"The maximum number of groups is {max_k}")
+    # R's dtprune keeps every split scheduled at or below k, so a k above the
+    # leaf count returns the whole tree with info$prune = k (2026-11-22 audit,
+    # L35); only dtcut refuses k above the number of groups.
     tree = dict(st)
     if "info" in tree and isinstance(tree["info"], dict):
         tree["info"] = dict(tree["info"])

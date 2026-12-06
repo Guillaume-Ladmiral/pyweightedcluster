@@ -243,6 +243,13 @@ def bayes_rarcat(
     ``parallel`` must be a boolean. ``n_jobs`` is ``None`` or a positive
     non-boolean integer. Both controls are rejected before partition or
     conditional-posterior fitting when invalid.
+
+    ``dissimilarity`` is an unlabelled matrix: its rows must be in the order of
+    ``data``'s rows, which the function cannot check. Continuous predictors are
+    standardized before fitting, so ``coefficient_summaries`` are on the
+    standardized-predictor scale and ``effect_summaries`` on the original
+    scales; each ``counterfactual_steps`` value is a half-width ``h`` of the
+    central difference over ``x - h`` and ``x + h``.
     """
     validate_parallel_controls(parallel, n_jobs)
     _require_bayesian_dependencies()

@@ -67,6 +67,11 @@ def _predictor_frame(object: Any, n_obs: int) -> pd.DataFrame:
 
 
 def _node_medoid(diss: np.ndarray, indices: np.ndarray, weights: np.ndarray) -> int:
+    if not np.any(weights[indices] > 0.0):
+        # TraMineR's DTNInit takes ind[which.min(dc)] of the weighted inertia
+        # contributions, which are all zero for a zero-weight node, so R uses
+        # the node's first case (2026-11-22 integrated audit, L36).
+        return int(indices[0])
     local = diss[np.ix_(indices, indices)]
     medoid = disscenter(
         local,
@@ -126,8 +131,11 @@ def _scheduled_tree(
             left_pop = float(weights[left_indices].sum())
             right_pop = float(weights[right_indices].sum())
             residual = float(left_sc + right_sc)
-            left_var = float(left_sc / left_pop)
-            right_var = float(right_sc / right_pop)
+            # R divides in double precision: a node of zero total weight gives
+            # NaN (0/0), not an error (2026-11-22 integrated audit, L36).
+            with np.errstate(divide="ignore", invalid="ignore"):
+                left_var = float(np.float64(left_sc) / np.float64(left_pop))
+                right_var = float(np.float64(right_sc) / np.float64(right_pop))
             with np.errstate(divide="ignore", invalid="ignore"):
                 r_squared = float(1.0 - np.divide(residual, sc_total))
             split_info = {
@@ -138,9 +146,14 @@ def _scheduled_tree(
                 "rvar": right_var,
                 "R2": r_squared,
             }
+            with np.errstate(divide="ignore", invalid="ignore"):
+                # NaN for a zero-weight node, as R's c(lpop, rpop) / n (L36).
+                split_prob = np.asarray([left_pop, right_pop], dtype=float) / np.float64(
+                    node.info["n"]
+                )
             node.split = DissTreeSplit(
                 varindex=column_index,
-                prob=np.asarray([left_pop, right_pop], dtype=float) / float(node.info["n"]),
+                prob=split_prob,
                 info=split_info,
                 index=np.asarray([1, 2], dtype=int),
                 labels=labels,

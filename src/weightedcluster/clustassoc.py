@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import datetime as dt
 import warnings
 from dataclasses import dataclass
+from numbers import Real
 from typing import Any, List, Mapping, Optional, Sequence
 
 import numpy as np
@@ -9,6 +11,7 @@ import pandas as pd
 from scipy.optimize import minimize
 from traminex import dissmfacw
 
+from ._validation import coerce_public_distance_matrix
 from .schemas import ClustassocResult
 
 
@@ -198,6 +201,74 @@ def _categorical_association(
     return cramers_v, likelihood_ratio
 
 
+def _is_missing_scalar(value: object) -> bool:
+    try:
+        return bool(pd.isna(value))
+    except (TypeError, ValueError):
+        return False
+
+
+def _covariate_kind(covar: object) -> str:
+    """Classify a covariate as R's ``clustassoc`` would see it.
+
+    ``"categorical"`` for a pandas categorical (any numeric categories), strings,
+    Booleans and other values; ``"numeric"`` for real numbers, also when they sit
+    in an object array, a list or a nullable pandas array with missing values;
+    ``"date"`` for dates and timestamps (numeric in the discrepancy part,
+    categorical in BIC, as R treats a ``Date``).
+    """
+    dtype = getattr(covar, "dtype", None)
+    if isinstance(covar, pd.Categorical) or isinstance(dtype, pd.CategoricalDtype):
+        return "categorical"
+    if dtype is not None:
+        try:
+            if pd.api.types.is_datetime64_any_dtype(dtype):
+                return "date"
+            if pd.api.types.is_bool_dtype(dtype):
+                return "categorical"
+            if pd.api.types.is_numeric_dtype(dtype) and not pd.api.types.is_complex_dtype(dtype):
+                return "numeric"
+        except TypeError:  # pragma: no cover - exotic dtype objects
+            pass
+    values = np.asarray(covar)
+    if values.dtype.kind == "M":
+        return "date"
+    if values.dtype.kind == "b":
+        return "categorical"
+    if values.dtype.kind in "iuf":
+        return "numeric"
+    if values.dtype.kind != "O":
+        return "categorical"
+    present = [value for value in values.reshape(-1).tolist() if not _is_missing_scalar(value)]
+    if not present:
+        return "categorical"
+    if all(isinstance(value, (dt.date, np.datetime64)) for value in present):
+        return "date"
+    if all(
+        isinstance(value, Real) and not isinstance(value, (bool, np.bool_)) for value in present
+    ):
+        return "numeric"
+    return "categorical"
+
+
+def _association_distance_matrix(diss: object, n: int, shape_error: str) -> np.ndarray:
+    """Read ``diss`` as R's clustassoc does: a square matrix, or a ``dist`` object.
+
+    A one-dimensional condensed vector is the Python counterpart of an R
+    ``dist`` object (2026-11-22 integrated audit, L38); it is expanded under the
+    package's lower-triangle (``as.dist``) contract. A square matrix is used
+    as given, as before.
+    """
+    D = np.asarray(diss, dtype=float)
+    if D.ndim == 1:
+        if n < 1 or D.shape[0] != n * (n - 1) // 2:
+            raise ValueError(shape_error)
+        D = coerce_public_distance_matrix(D)
+    if D.ndim != 2 or D.shape != (n, n):
+        raise ValueError(shape_error)
+    return D
+
+
 def clustassoc(
     clustrange: Mapping[str, Any],
     diss: np.ndarray,
@@ -215,23 +286,30 @@ def clustassoc(
 
     Iteration exposes the exact four R data-frame columns. Established Python
     diagnostics remain available by key as off-table additions.
+
+    The model follows the covariate's meaning, as R's ``is.numeric(covar)``
+    does, not the dtype of the container: a pandas categorical (any
+    categories), strings and Booleans use the factor model; real numbers use the
+    numeric model, also in an object array or a list with ``None`` for missing
+    values (missing rows are dropped from every term); dates are numeric in the
+    discrepancy terms and categorical in BIC, as R treats a ``Date``. ``diss``
+    is a square matrix or a condensed vector, the counterpart of R's ``dist``.
     """
     shape_error = (
         " [!] diss should be a dissimilarity matrix or a dist object and "
         "covar should be a variable with one value per observation."
     )
-    D = np.asarray(diss, dtype=float)
     covar_categories: list[Any] | None = None
     if isinstance(covar, pd.Categorical):
         covar_categories = list(covar.categories)
-    elif isinstance(covar, pd.Series) and isinstance(covar.dtype, pd.CategoricalDtype):
-        covar_categories = list(covar.cat.categories)
+    elif isinstance(getattr(covar, "dtype", None), pd.CategoricalDtype):
+        covar_categories = list(pd.Categorical(covar).categories)
+    covariate_kind = _covariate_kind(covar)
     cov = np.asarray(covar)
     if cov.ndim != 1:
         raise ValueError(shape_error)
     original_n = int(cov.shape[0])
-    if D.ndim != 2 or D.shape != (original_n, original_n):
-        raise ValueError(shape_error)
+    D = _association_distance_matrix(diss, original_n, shape_error)
 
     if weights is None:
         full_weights = np.ones(original_n, dtype=float)
@@ -250,16 +328,38 @@ def clustassoc(
         raise ValueError("subscript out of bounds")
     keep = np.flatnonzero(complete)
 
-    is_numeric = bool(
-        pd.api.types.is_numeric_dtype(cov.dtype) and not pd.api.types.is_bool_dtype(cov.dtype)
-    )
+    # R's clustassoc picks the model with is.numeric(covar): an integer or double
+    # vector uses lm, anything else (factor, character, logical, Date) multinom.
+    # The discrepancy part reads the covariate through R's model formula, where a
+    # Date counts as a number. The choice follows the covariate's meaning, not
+    # the dtype numpy gives the container (2026-11-22 integrated audit, H2).
+    is_numeric = covariate_kind == "numeric"
+    empty_levels: list[str] = []
     if is_numeric:
-        cov_model = cov[keep].astype(float)
+        cov_model = np.asarray([float(value) for value in cov[keep]], dtype=float)
         if not np.all(np.isfinite(cov_model)):
             raise ValueError("NA/NaN/Inf in foreign function call (arg 1)")
         cov_diss = cov_model
+    elif covariate_kind == "date":
+        moments = pd.to_datetime(pd.Series(list(cov[keep])))
+        # Days since the epoch, as R stores a Date; discrepancy terms are
+        # invariant to the affine unit of a numeric covariate.
+        cov_diss = (
+            moments.dt.tz_localize(None) if moments.dt.tz is not None else moments
+        ).to_numpy(dtype="datetime64[ns]").astype(np.int64).astype(float) / 86_400e9
+        cov_model = moments.astype(str).to_numpy()
+        if len(set(cov_model.tolist())) < 2:
+            raise ValueError("contrasts can be applied only to factors with 2 or more levels")
     else:
-        cov_model = cov[keep].astype(str)
+        if covar_categories is not None:
+            # Label rows through the categorical's codes: with a missing value
+            # np.asarray turns integer categories into floats, so the labels read
+            # "1.0" against the declared level "1" and every level looked empty
+            # (review finding R1-3 of the 2026-11-22 fix cycle).
+            category_labels = np.asarray([str(value) for value in covar_categories], dtype=object)
+            cov_model = category_labels[np.asarray(pd.Categorical(covar).codes)[keep]]
+        else:
+            cov_model = cov[keep].astype(str)
         observed = set(cov_model.tolist())
         levels = (
             [str(value) for value in covar_categories]

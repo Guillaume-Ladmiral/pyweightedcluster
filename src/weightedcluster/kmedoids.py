@@ -543,8 +543,8 @@ def wcKMedoids(
     npass : int, optional
         Number of random initializations, by default 1
     initialclust : array-like, optional
-        Initial clustering: membership vector, one-based medoid positions, an
-        or a SciPy linkage matrix. Medoid positions are always one-based, as in
+        Initial clustering: membership vector, one-based medoid positions, or
+        a SciPy linkage matrix. Medoid positions are always one-based, as in
         WeightedCluster; use ``replay_starts`` for explicit zero-based starts.
     method : str or int, optional
         R-compatible KMedoids/PAM/PAMonce name, partial name, or numeric code.
@@ -746,6 +746,9 @@ def print_kmedoids(result: KMedoidsResult, *, digits: int = 7) -> str:
         numeric = float(value)
         if np.isnan(numeric):
             return "NaN"
+        if np.isinf(numeric):
+            # R's spelling (2026-11-22 integrated audit, L12).
+            return "Inf" if numeric > 0 else "-Inf"
         return format(numeric, f".{digits_value}g")
 
     def _row(values: Sequence[object]) -> str:
@@ -757,7 +760,10 @@ def print_kmedoids(result: KMedoidsResult, *, digits: int = 7) -> str:
             0,
             digits_value - 1 - int(np.floor(np.log10(float(np.max(finite))))),
         )
-        return " ".join("NaN" if np.isnan(value) else f"{value:.{decimals}f}" for value in numeric)
+        return " ".join(
+            _number(value) if not np.isfinite(value) else f"{value:.{decimals}f}"
+            for value in numeric
+        )
 
     stats = result["stats"]
     cluster_names = list(result["ASW"])
@@ -808,7 +814,8 @@ def wcKMedRange(
     R : int, optional
         Number of bootstrap samples for confidence intervals, by default 1
     samplesize : int, optional
-        Bootstrap sample size, by default sum of weights or N
+        Bootstrap sample size; by default the sum of the weights rounded down
+        (``floor``), or N without weights, as R's ``clustrangeboot``
     npass : int, optional
         Number of random initializations per k-medoids fit, by default 1
     initialclust, method, debuglevel

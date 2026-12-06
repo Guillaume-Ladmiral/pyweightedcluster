@@ -14,6 +14,9 @@ from ._constants import (
 )
 from ._parallel import run_task_batch
 from ._seqclara_runtime import (
+    MINIMIZED_SEQCLARA_CRITERIA,
+)
+from ._seqclara_runtime import (
     assemble_seqclararange_family_from_cache as _runtime_assemble_seqclararange_family_from_cache,
 )
 from ._seqclara_runtime import (
@@ -88,18 +91,104 @@ _R_SEQCLARA_METHODS = ("crisp", "fuzzy", "representativeness", "noise")
 _R_SEQCLARA_CRITERIA = ("distance", "db", "xb", "pbm", "ams")
 
 
+def _r_pmatch(values: Sequence[str], table: Sequence[str]) -> list[Optional[str]]:
+    """R's ``pmatch(values, table)`` with ``duplicates.ok = FALSE``.
+
+    Exact matches are taken first, then unique partial (prefix) matches, both
+    case-sensitive; a table entry matches at most one value, and the empty
+    string matches nothing. Unmatched values give ``None`` (R's ``NA``).
+    """
+    result: list[Optional[str]] = [None] * len(values)
+    used: set[int] = set()
+    for position, value in enumerate(values):
+        if value == "":
+            continue
+        for index, entry in enumerate(table):
+            if index not in used and entry == value:
+                result[position] = entry
+                used.add(index)
+                break
+    for position, value in enumerate(values):
+        if result[position] is not None or value == "":
+            continue
+        partial = [
+            index
+            for index, entry in enumerate(table)
+            if index not in used and entry.startswith(value)
+        ]
+        if len(partial) == 1:
+            result[position] = table[partial[0]]
+            used.add(partial[0])
+    return result
+
+
+def _match_r_then_extension(
+    values: Sequence[str],
+    r_table: Sequence[str],
+    extension: Sequence[str],
+    *,
+    name: str,
+) -> list[str]:
+    """Match R's choices with ``pmatch``, then the Python-only extension.
+
+    Every value R accepts resolves exactly as in R (``"p"`` to ``"pbm"``,
+    ``"a"`` to ``"ams"``); only values R leaves unmatched are tried against the
+    Python-only choices, with the same rules. 2026-11-22 integrated audit, L19.
+    A value given twice is refused, as R refuses every repeat in its own table;
+    in the Python-only table, where ``"asw"`` is a prefix of ``"asww"``,
+    ``pmatch`` would otherwise turn the repeat into the other choice. A value
+    that matches only an already requested choice is named as such rather
+    than as unknown (independent review, R3-5).
+    """
+    seen: set[str] = set()
+    for value in values:
+        if value in seen:
+            raise ValueError(
+                f"{name} {value!r} is given more than once; each choice can be requested once"
+            )
+        seen.add(value)
+
+    def refuse_repeat(value: str, choice: str) -> None:
+        raise ValueError(
+            f"{name} {value!r} matches {choice!r}, which is already requested; each "
+            "choice can be requested once (R's pmatch matches it at most once)"
+        )
+
+    matched = _r_pmatch(values, r_table)
+    for value, hit in zip(values, matched, strict=True):
+        alone = _r_pmatch([value], r_table)[0] if hit is None else None
+        if alone is not None:
+            # R reads it as one of its own choices, taken by another value, and
+            # refuses it; it must not fall through to the Python-only table
+            # ("pbm", "p" would give "pbm", "pbc").
+            refuse_repeat(value, alone)
+    remaining = [value for value, hit in zip(values, matched, strict=True) if hit is None]
+    extension_matched = _r_pmatch(remaining, extension)
+    extension_hits = iter(extension_matched)
+    requested = {hit for hit in (*matched, *extension_matched) if hit is not None}
+    resolved: list[str] = []
+    for value, hit in zip(values, matched, strict=True):
+        if hit is None:
+            hit = next(extension_hits)
+        if hit is None:
+            alone = _r_pmatch([value], extension)[0]
+            if alone is not None and alone in requested:
+                refuse_repeat(value, alone)
+            raise ValueError(
+                f"Unknown {name} {value!r}. Allowed values are: "
+                + ", ".join((*r_table, *extension))
+                + " (matched as R's pmatch does: case-sensitive, unique prefixes, "
+                "each choice at most once)"
+            )
+        resolved.append(hit)
+    return resolved
+
+
 def _partial_match(value: object, choices: Sequence[str], *, name: str) -> str:
-    """Apply R ``pmatch`` semantics to one case-sensitive workflow option."""
-    candidate = str(value).lower()
-    exact = [choice for choice in choices if choice.lower() == candidate]
-    if exact:
-        return exact[0]
-    matches = [choice for choice in choices if choice.lower().startswith(candidate)]
-    if len(matches) == 1:
-        return matches[0]
-    raise ValueError(
-        f"Unknown {name} {value!r}. Allowed values are: " + ", ".join(str(v) for v in choices)
-    )
+    """Match one workflow option as R's ``pmatch`` does (case-sensitive)."""
+    r_choices = tuple(choice for choice in choices if choice in _R_SEQCLARA_METHODS)
+    extension = tuple(choice for choice in choices if choice not in _R_SEQCLARA_METHODS)
+    return _match_r_then_extension([str(value)], r_choices, extension, name=name)[0]
 
 
 def _normalize_criteria(
@@ -108,7 +197,12 @@ def _normalize_criteria(
     default: Sequence[str],
     allowed: Optional[Sequence[str]] = None,
 ) -> List[str]:
-    """Normalize criteria input to a non-empty lowercase list."""
+    """Resolve criteria as R's ``pmatch(criteria, allcriteria)`` does.
+
+    R's five criteria are matched first; the Python-only criteria only for
+    values R leaves unmatched. Matching is case-sensitive, and a duplicated
+    criterion is refused, as R refuses it (2026-11-22 integrated audit, L19).
+    """
     if criteria is None:
         raw = list(default)
     elif isinstance(criteria, str):
@@ -117,14 +211,13 @@ def _normalize_criteria(
         raw = list(criteria)
     if not raw:
         raw = list(default)
-    norm = [str(c).lower() for c in raw]
-    if allowed is not None:
-        choices = tuple(str(a).lower() for a in allowed)
-        resolved: list[str] = []
-        for criterion in norm:
-            resolved.append(_partial_match(criterion, choices, name="criteria"))
-        norm = resolved
-    return norm
+    values = [str(c) for c in raw]
+    if allowed is None:
+        return values
+    choices = tuple(str(a) for a in allowed)
+    r_table = tuple(choice for choice in choices if choice in _R_SEQCLARA_CRITERIA)
+    extension = tuple(choice for choice in choices if choice not in _R_SEQCLARA_CRITERIA)
+    return _match_r_then_extension(values, r_table, extension, name="criteria")
 
 
 def _medoid_silhouette_from_distances(D_to_m: np.ndarray) -> np.ndarray:
@@ -501,7 +594,7 @@ def _compute_clara_criteria(
 def _objective_value(primary: str, crits: Dict[str, float]) -> float:
     """Map a criterion value to minimization objective."""
     p = str(primary).lower()
-    if p in ("distance", "db", "xb", "hc"):
+    if p in MINIMIZED_SEQCLARA_CRITERIA:
         val = float(crits.get(p, np.nan))
     elif p in ("pbm", "ams", *tuple(_WCQ_CRITERIA_TO_STAT.keys())):
         val = -float(crits.get(p, np.nan))
@@ -527,18 +620,19 @@ def _cluster_crisp(
     Ds: np.ndarray,
     k: int,
     sample_weights: np.ndarray,
-    pam_n_init: int,
     seed_run: int,
     X: np.ndarray,
     Xs: np.ndarray,
     idx_global: np.ndarray,
     metric: str,
-    indel: float,
+    indel: float | np.ndarray,
     substitution_costs: Optional[np.ndarray],
     timecost: Optional[float],
     init_membership_sub: Optional[np.ndarray] = None,
-    normalize_distances: bool = True,
-    distance_scale: float = 1.0,
+    *,
+    full_distances: Optional[np.ndarray] = None,
+    distance_norm: str = "none",
+    void_code: Optional[int] = None,
 ) -> tuple[np.ndarray, Optional[np.ndarray], np.ndarray, np.ndarray]:
     """Execute crisp (k-medoids) clustering on subsample and assign full data to nearest medoids.
 
@@ -553,8 +647,6 @@ def _cluster_crisp(
         Precomputed pairwise distance matrix for subsample Xs, shape (n_sample, n_sample)
     k : int
         Number of clusters/medoids
-    pam_n_init : int
-        Number of random initializations for PAM algorithm
     seed_run : int
         Random seed for this iteration
     X : np.ndarray
@@ -625,16 +717,20 @@ def _cluster_crisp(
     _, first_positions = np.unique(medoid_membership_1b, return_index=True)
     medoids_idx_sub = medoid_membership_1b[np.sort(first_positions)] - 1
 
-    medoid_seqs = Xs[medoids_idx_sub]
-    D_full_to_m = float(distance_scale) * sequences_distance_between(
-        X,
-        medoid_seqs,
-        metric=metric,
-        normalize=bool(normalize_distances),
-        indel=indel,
-        substitution_costs=substitution_costs,
-        timecost=timecost,
-    )
+    if full_distances is not None:
+        D_full_to_m = full_distances[:, idx_global[medoids_idx_sub]]
+    else:
+        medoid_seqs = Xs[medoids_idx_sub]
+        D_full_to_m = sequences_distance_between(
+            X,
+            medoid_seqs,
+            metric=metric,
+            indel=indel,
+            substitution_costs=substitution_costs,
+            timecost=timecost,
+            norm=distance_norm,
+            void=void_code,
+        )
     labels_full = D_full_to_m.argmin(axis=1)
     medoids_global_idx = np.asarray(idx_global, dtype=int)[np.asarray(medoids_idx_sub, dtype=int)]
     return labels_full, None, medoids_global_idx, D_full_to_m
@@ -645,13 +741,12 @@ def _cluster_fuzzy(
     k: int,
     sample_weights: np.ndarray,
     method: str,
-    pam_n_init: int,
     seed_run: int,
     X: np.ndarray,
     Xs: np.ndarray,
     idx_global: np.ndarray,
     metric: str,
-    indel: float,
+    indel: float | np.ndarray,
     substitution_costs: Optional[np.ndarray],
     timecost: Optional[float],
     m: float,
@@ -659,8 +754,10 @@ def _cluster_fuzzy(
     dlambda: Optional[float],
     eta: Optional[np.ndarray],
     init_memberships_sub: Optional[Sequence[np.ndarray]] = None,
-    normalize_distances: bool = True,
-    distance_scale: float = 1.0,
+    *,
+    full_distances: Optional[np.ndarray] = None,
+    distance_norm: str = "none",
+    void_code: Optional[int] = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, Optional[float]]:
     """Execute fuzzy clustering (FCMdd, NCdd, HNCdd, PCMdd) on subsample and assign full data.
 
@@ -676,8 +773,6 @@ def _cluster_fuzzy(
         Number of clusters/medoids (excluding noise cluster if applicable)
     method : str
         Fuzzy clustering variant: 'fuzzy' (FCMdd), 'noise' (NCdd), 'hncdd', or 'pcmdd'
-    pam_n_init : int
-        Number of random initializations for initial crisp clustering
     seed_run : int
         Random seed for this iteration
     X : np.ndarray
@@ -723,7 +818,9 @@ def _cluster_fuzzy(
     4. Computes membership for full dataset based on distances to final medoids
 
     For PCMdd, if eta is not provided, it is estimated as the mean distance from each
-    cluster member to its medoid in the initial crisp clustering.
+    cluster member to its medoid in the initial crisp clustering. That estimate is
+    exactly zero for a singleton initial cluster (the medoid is its own member), which
+    the estimation site refuses with a diagnostic naming the automatic zero scale.
 
     For noise clustering (NCdd/HNCdd), the membership matrix includes an additional
     column for the noise cluster, which represents outliers with uniform distance dnoise.
@@ -763,7 +860,7 @@ def _cluster_fuzzy(
         if membership.shape != (Xs.shape[0], k):
             raise ValueError(f"replayed initial membership must have shape {(Xs.shape[0], k)}")
 
-    from .fuzzy import _normalise_inverse_distances, fcmdd
+    from .fuzzy import _normalise_inverse_distances, _possibilistic_memberships, fcmdd
 
     # Determine method and parameters
     method_l = method.lower()
@@ -798,6 +895,21 @@ def _cluster_fuzzy(
                     )
                 else:
                     eta_est[c] = float(np.mean(Ds))
+            # The weighted mean member-to-medoid distance is exactly zero when
+            # every member sits at distance zero from the medoid (a singleton
+            # initial Ward cluster's medoid is its own member). PCMdd requires
+            # strictly positive scales, so refuse here with a diagnostic naming
+            # the automatic zero scale; an explicitly supplied eta keeps fcmdd's
+            # own validation message.
+            nonpositive = np.flatnonzero(~(np.isfinite(eta_est) & (eta_est > 0.0)))
+            if nonpositive.size:
+                raise ValueError(
+                    "PCMdd automatic eta estimation produced a zero scale for "
+                    f"initial cluster(s) {nonpositive.tolist()}: the weighted mean "
+                    "distance from the cluster's initial members to their medoid "
+                    "is exactly zero, and PCMdd requires strictly positive scales. "
+                    "Provide explicit positive eta to fit this sample."
+                )
             eta_arg = eta_est
 
     # R compares the Ward initialization with fanny's initialization and keeps
@@ -811,9 +923,8 @@ def _cluster_fuzzy(
             method=methname,
             m=float(m),
             dnoise=dnoise_arg,
-            dlambda=(
-                float(dlambda) if (methname in ("NCdd", "HNCdd") and dlambda is not None) else None
-            ),
+            # R applies dlambda to NCdd only (wfcmdd.r:81; 2026-11-22 audit, M11).
+            dlambda=(float(dlambda) if (methname == "NCdd" and dlambda is not None) else None),
             eta=eta_arg,
             alpha=FUZZY_CONVERGENCE_TOL,
             max_iter=FUZZY_MAX_ITER,
@@ -825,31 +936,35 @@ def _cluster_fuzzy(
         fz = candidates[0]
 
     medoids_idx_sub = np.array(fz["mobileCenters"], dtype=int)
-    medoid_seqs = Xs[medoids_idx_sub]
-    D_full_to_m = float(distance_scale) * sequences_distance_between(
-        X,
-        medoid_seqs,
-        metric=metric,
-        normalize=bool(normalize_distances),
-        indel=indel,
-        substitution_costs=substitution_costs,
-        timecost=timecost,
-    )
-
-    # Compute membership for full data
-    N = X.shape[0]
-    D3 = (
-        D_full_to_m
-        if method_l == "fuzzy"
-        else np.concatenate(
-            [
-                D_full_to_m,
-                np.full((N, 1), float(fz.get("dnoise", np.nan)), dtype=float),
-            ],
-            axis=1,
+    if full_distances is not None:
+        D_full_to_m = full_distances[:, idx_global[medoids_idx_sub]]
+    else:
+        medoid_seqs = Xs[medoids_idx_sub]
+        D_full_to_m = sequences_distance_between(
+            X,
+            medoid_seqs,
+            metric=metric,
+            indel=indel,
+            substitution_costs=substitution_costs,
+            timecost=timecost,
+            norm=distance_norm,
+            void=void_code,
         )
-    )
-    memb_full = _normalise_inverse_distances(D3, 1.0 / (float(m) - 1.0))
+
+    # Extend the fitted method's membership rule, including its column count.
+    # PCMdd has independent eta-scaled memberships; HNCdd is hard over K+noise.
+    if method_l == "pcmdd":
+        memb_full = _possibilistic_memberships(D_full_to_m, eta_arg, 1.0 / (float(m) - 1.0))
+    else:
+        distances = D_full_to_m
+        if method_l in ("noise", "hncdd"):
+            distances = np.column_stack(
+                [distances, np.full(X.shape[0], float(fz["dnoise"]), dtype=float)]
+            )
+        if method_l == "hncdd":
+            memb_full = np.eye(k + 1, dtype=float)[distances.argmin(axis=1)]
+        else:
+            memb_full = _normalise_inverse_distances(distances, 1.0 / (float(m) - 1.0))
     labels_full = memb_full.argmax(axis=1)
 
     medoids_global_idx = np.asarray(idx_global, dtype=int)[medoids_idx_sub]
@@ -898,18 +1013,17 @@ def _reaggregate_sampled_cases(
         sampled_idx = np.asarray(sampled_idx, dtype=int).reshape(-1)
     sample_ac = wcAggregateCases(sampled_idx.reshape(-1, 1))
     sampled_unique_idx = sampled_idx[np.asarray(sample_ac["aggIndex"], dtype=int)]
-    if sampled_unique_idx.size >= int(min_unique):
-        return (
-            Xagg[sampled_unique_idx],
-            np.asarray(agg_index, dtype=int)[sampled_unique_idx],
-            np.asarray(sample_ac["aggWeights"], dtype=float),
-        )
-    # Re-aggregation can collapse the subsample below k; fall back to the
-    # uncompressed draw so clustering remains feasible.
+    if sampled_unique_idx.size < int(min_unique):
+        # R cuts the Ward tree of the re-aggregated draw at k, and cutree stops
+        # with this message when the draw has fewer distinct cases than k
+        # (R/clara_clustrange.R:109, :125). The former fallback to the raw draw
+        # returned fewer than k medoids that still competed in the selection
+        # (2026-11-22 integrated audit, M10).
+        raise ValueError(f"elements of 'k' must be between 1 and {int(sampled_unique_idx.size)}")
     return (
-        Xagg[sampled_idx],
-        np.asarray(agg_index, dtype=int)[sampled_idx],
-        np.ones(sampled_idx.shape[0], dtype=float),
+        Xagg[sampled_unique_idx],
+        np.asarray(agg_index, dtype=int)[sampled_unique_idx],
+        np.asarray(sample_ac["aggWeights"], dtype=float),
     )
 
 
@@ -927,7 +1041,6 @@ def _build_seqclararange_context(
     m: float,
     dlambda: Optional[float],
     eta: Optional[np.ndarray],
-    pam_n_init: int,
     parallel: bool,
     n_jobs: Optional[int],
     progressbar: bool,
@@ -952,7 +1065,6 @@ def _build_seqclararange_context(
         m=m,
         dlambda=dlambda,
         eta=eta,
-        pam_n_init=pam_n_init,
         parallel=parallel,
         n_jobs=n_jobs,
         progressbar=progressbar,
@@ -1018,7 +1130,6 @@ def _assemble_seqclararange_result_from_cache(
         select_best_run_index_fn=_select_best_run_index,
         stability_metrics_fn=_stability_metrics,
         compute_clara_criteria_fn=_compute_clara_criteria,
-        sequences_distance_between_fn=sequences_distance_between,
         wc_cluster_quality_fn=wcClusterQuality,
         wc_fuzzy_quality_fn=wcFuzzyQuality,
         rows_to_stats_table_fn=rows_to_stats_table,
@@ -1055,7 +1166,6 @@ def seqclararange_family(
     m: float = 1.5,
     dlambda: Optional[float] = None,
     eta: Optional[np.ndarray] = None,
-    pam_n_init: int = 2,
     parallel: bool = False,
     n_jobs: Optional[int] = None,
     progressbar: bool = False,
@@ -1098,7 +1208,6 @@ def seqclararange_family(
         m=m,
         dlambda=dlambda,
         eta=eta,
-        pam_n_init=pam_n_init,
         parallel=parallel,
         n_jobs=n_jobs,
         progressbar=progressbar,
@@ -1127,7 +1236,6 @@ def seqclararange(
     m: float = 1.5,
     dlambda: Optional[float] = None,
     eta: Optional[np.ndarray] = None,
-    pam_n_init: int = 2,
     parallel: bool = False,
     n_jobs: Optional[int] = None,
     progressbar: bool = False,
@@ -1141,22 +1249,54 @@ def seqclararange(
     """CLARA-like clustering for sequences across K (crisp, fuzzy, noise, PCMdd).
 
     Parameters
-    - seqdata: (N, T) integer-coded sequences
+    - seqdata: (N, T) integer-coded sequences, or a traminex ``STSList``. The
+      void padding of variable-length sequences in an ``STSList`` is deleted
+      before every distance, as TraMineR's ``seqdist`` does.
     - R: number of subsamples (iterations)
-    - sample_size: subsample size per iteration; R default 40 + 2*max(K), sampled with replacement
+    - sample_size: subsample size per iteration; R default 40 + 2*max(K), sampled with replacement.
+      A draw with fewer distinct cases than k stops the call with R's message
+      "elements of 'k' must be between 1 and n".
     - kvals: iterable of K values to evaluate
-    - seqdist_args: distance config passed to sequence-distance backend (R default: {'method': 'LCS'})
-    - method: 'crisp' | 'representativeness' | 'fuzzy' | 'noise' | 'hncdd' | 'pcmdd'
+    - seqdist_args: distance config (R default: {'method': 'LCS'}). Keys:
+      ``method`` (HAM, DHD, OM, LCS or OMSPELL); ``sm``/``substitution_costs``
+      as a numeric scalar, (S, S) matrix or (T, S, S) array; ``indel`` as a
+      number or, for OM, one cost per state; ``norm`` ``"none"`` (default) or
+      R's ``"maxlength"`` (``"length"`` is its alias; ``normalize=True`` selects
+      it); ``timecost`` for OMSPELL. R's other norms and named cost methods
+      such as ``"TRATE"`` are refused with the accepted forms, as is ``DHD``
+      without explicit costs (R's default DHD costs are ``"TRATE"``); see
+      docs/R_MIGRATION_GUIDE.md. OM and OMSPELL need explicit costs, as R's
+      ``seqdist`` requires ``sm`` for them. HAM and DHD delete the void padding of an
+      ``STSList`` and, as in R, need sequences of equal length.
+    - method: 'crisp' | 'representativeness' | 'fuzzy' | 'noise' | 'hncdd' | 'pcmdd'.
+      Matched as R's ``pmatch`` does: case-sensitive, a unique prefix suffices
+      (``"c"`` is ``"crisp"``); R's four methods are matched before the
+      Python-only ``hncdd`` and ``pcmdd``. HNCdd accepts any finite ``m`` and
+      uses 1, as ``fcmdd`` and R's ``wfcmdd`` do; ``dlambda`` applies to NCdd
+      only and HNCdd ignores it.
+    - eta: optional PCMdd scale vector, shape (k,). When None, PCMdd estimates
+      it per initial Ward cluster as the weighted mean distance from the
+      cluster's initial members to their medoid. That estimate is exactly zero
+      when every member is at distance zero from the medoid (a singleton
+      initial cluster, whose medoid is its own member), which PCMdd refuses
+      with a diagnostic naming the automatic zero scale; provide explicit
+      positive eta for such samples.
     - criteria: primary selection criterion. The five WeightedCluster 2.0
-      criteria are distance, DB, XB, PBM, and AMS. The Python-only choices are
-      PBC, HG, HGSD, ASW, ASWw, CH, R2, CHsq, R2sq, and HC. Selection minimizes
+      criteria are distance, db, xb, pbm, and ams. The Python-only choices are
+      pbc, hg, hgsd, asw, asww, ch, r2, chsq, r2sq, and hc. Selection minimizes
       distance, DB, XB, and HC and maximizes PBM, AMS, PBC, HG, HGSD, ASW, ASWw,
       CH, R2, CHsq, and R2sq, keeping HC aligned with clustrange and
-      clustrangefamily.
+      clustrangefamily. Criteria are matched as R's ``pmatch`` does:
+      case-sensitive, a unique prefix suffices (``"p"`` and ``"pb"`` are PBM,
+      ``"a"`` is AMS, as in R), R's five criteria are matched before the
+      Python-only ones, and a duplicated criterion is refused. ``evol.diss``
+      is the running best value in the selection direction, so its last value
+      is the selected objective.
     - parallel: evaluate CLARA iterations concurrently when True
     - n_jobs: optional worker count for parallel execution; shared semantics with
       bootclustrange and seqnullcqi
-    - random_state: base seed; per-iteration seeds are derived as base + iteration
+    - random_state: base seed; each iteration's seed is derived from it (a hash of
+      the base seed and the iteration, not base + iteration)
 
     Weighted subsampling uses normalized aggregate weights as probabilities,
     while selection criteria use the unnormalized aggregate analysis weights.
@@ -1165,6 +1305,16 @@ def seqclararange(
     Fuzzy full-data membership uses the exact positive ``m - 1`` exponent;
     every representable finite ``m > 1`` accepted by validation retains that
     value rather than being replaced by an absolute floor.
+    HNCdd returns hard membership over the medoids and noise; PCMdd returns
+    independent eta-scaled memberships over the medoids, without a noise
+    column. PCMdd's automatic eta estimation can yield that exact zero for a
+    singleton initial Ward cluster; the request is then refused with the
+    automatic-zero-scale diagnostic, and explicit positive eta fits it.
+
+    Exact full-data quality statistics require a square distance matrix over
+    distinct aggregated cases even when ``keep_diss=False`` and stability is
+    disabled. Assignment distances are cached and reused for reporting and
+    retained medoid distances; this does not remove the quadratic quality matrix.
 
     Returns a dict {'kvals','clustering','stats','quality_stats','clara'} where:
     - clustering contains best 1-based labels for each K
@@ -1176,7 +1326,7 @@ def seqclararange(
     >>> import numpy as np
     >>> from weightedcluster import seqclararange
     >>> X = np.array([[0,0,0,0],[0,0,0,1],[1,1,1,1],[1,1,1,0]], dtype=int)
-    >>> out = seqclararange(X, R=5, sample_size=3, kvals=[2], seqdist_args={"method":"HAM"}, random_state=7)
+    >>> out = seqclararange(X, R=5, sample_size=8, kvals=[2], seqdist_args={"method":"HAM"}, random_state=7)
     >>> out['kvals']
     [2]
     """
@@ -1201,7 +1351,6 @@ def seqclararange(
         m=m,
         dlambda=dlambda,
         eta=eta,
-        pam_n_init=pam_n_init,
         parallel=parallel,
         n_jobs=n_jobs,
         progressbar=progressbar,

@@ -55,20 +55,23 @@ def _build_bootclustrange_result(
         },
         row_names=row_names,
     )
-    stderr = LabeledStatsTable(
-        {
-            stat: [
-                (
-                    float(np.std(np.asarray(boot[int(k)][stat], dtype=float), ddof=1))
-                    if R_int > 1
-                    else float("nan")
-                )
-                for k in kvals
-            ]
-            for stat in _BOOT_R_STATS
-        },
-        row_names=row_names,
-    )
+    # R's sd() returns NaN silently for infinite values (a perfectly separated
+    # CH); NumPy warns (found during the 2026-11-22 fix cycle, NEW-2).
+    with np.errstate(invalid="ignore"):
+        stderr = LabeledStatsTable(
+            {
+                stat: [
+                    (
+                        float(np.std(np.asarray(boot[int(k)][stat], dtype=float), ddof=1))
+                        if R_int > 1
+                        else float("nan")
+                    )
+                    for k in kvals
+                ]
+                for stat in _BOOT_R_STATS
+            },
+            row_names=row_names,
+        )
     output_clustering = ClusteringTable(
         {f"cluster{k}": clustering[f"cluster{k}"].copy() for k in kvals},
         column_names=row_names,

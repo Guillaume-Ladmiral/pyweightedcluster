@@ -112,6 +112,9 @@ def test_public_valid_controls_preserve_stage_order_seed_identity_and_arguments(
         calls.append(("B4", (args, kwargs)))
         return integrated
 
+    # This orchestration control substitutes every stage. The real dependency
+    # gate and estimator are exercised by their own qualified-stack tests.
+    monkeypatch.setattr(public, "_require_bayesian_dependencies", lambda: None)
     monkeypatch.setattr(b2, "build_partition_posterior", fake_b2)
     monkeypatch.setattr(b3, "fit_conditional_posteriors", fake_b3)
     monkeypatch.setattr(b4, "integrate_conditional_posteriors", fake_b4)

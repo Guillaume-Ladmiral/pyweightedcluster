@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+import math
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
+from fractions import Fraction
+from numbers import Real
 from typing import Any, Optional
 
 import numpy as np
 import pandas as pd
+
+from ._r_collation import r_sort_strings_or_codepoints
 
 _RESULT_FIELDS = ("aggIndex", "aggWeights", "disaggIndex", "disaggWeights")
 
@@ -63,16 +68,47 @@ class WCAggregateCasesResult(Mapping[str, np.ndarray]):
 def _factor_codes_like_r(series: pd.Series) -> np.ndarray:
     """Return the numeric labels created by R's ``factor`` relabeling loop."""
     if isinstance(series.dtype, pd.CategoricalDtype):
-        return np.asarray(series.cat.codes, dtype=int) + 1
+        return np.asarray(series.cat.remove_unused_categories().cat.codes, dtype=int) + 1
 
     missing = np.asarray(series.isna(), dtype=bool)
     values = series[~missing]
-    if pd.api.types.is_numeric_dtype(values.dtype):
-        levels = sorted(pd.unique(values).tolist())
+    present = pd.unique(values).tolist()
+    if pd.api.types.is_numeric_dtype(values.dtype) or all(
+        isinstance(value, Real) and not isinstance(value, (bool, np.bool_)) for value in present
+    ):
+        # Numbers in an object column are a numeric R vector too (2026-11-22
+        # integrated audit, the L2 pattern): order them numerically.
+        levels = sorted(present)
     else:
-        levels = sorted(pd.unique(values).tolist(), key=str)
+        # R's factor levels follow its collation, ICU's root order under the
+        # supported C.UTF-8 locale (2026-11-22 integrated audit, L10).
+        strings = list(dict.fromkeys(str(value) for value in present))
+        rank = {text: index for index, text in enumerate(r_sort_strings_or_codepoints(strings))}
+        levels = sorted(present, key=lambda value: rank[str(value)])
     codes = pd.Categorical(series, categories=levels).codes.astype(int) + 1
     return np.asarray(codes, dtype=int)
+
+
+def _weight_sum(values: list[float]) -> float:
+    if len(values) == 1:
+        return float(values[0]) + 0.0
+    # Match R's sequential long-double accumulation when it extends binary64.
+    # On hosts without the extra range, recover finite intermediate overflows
+    # exactly before rounding the final total.
+    precision = np.finfo(np.longdouble)
+    if precision.nmant > 52 and precision.maxexp > 1024:
+        with np.errstate(invalid="ignore", over="ignore"):
+            return float(np.cumsum(values, dtype=np.longdouble)[-1]) + 0.0
+    if not all(map(math.isfinite, values)):
+        return sum(float(value) for value in values if not math.isfinite(value))
+    try:
+        return math.fsum(values)
+    except OverflowError:
+        total = sum(map(Fraction, values))
+        try:
+            return float(total)
+        except OverflowError:
+            return math.inf if total > 0 else -math.inf
 
 
 def _as_case_frame(x: Any) -> tuple[pd.DataFrame, Any | None]:
@@ -88,6 +124,9 @@ def _as_case_frame(x: Any) -> tuple[pd.DataFrame, Any | None]:
         return pd.DataFrame(np.asarray(x.data).copy()), x
     if isinstance(x, pd.DataFrame):
         return x.copy(deep=True), None
+
+    if isinstance(x, (pd.Series, pd.Categorical)):
+        return pd.DataFrame(x), None
 
     arr = np.asarray(x)
     if arr.ndim == 0:
@@ -116,7 +155,9 @@ def wcAggregateCases(
     x : array-like, pd.DataFrame, or traminex.STSList
         Vector or 2D input data where each row is a case.
     weights : array-like, optional
-        1D array of weights (length N). If None, uniform weights of 1.0 are used.
+        Real-valued case weights (length N). Complex weights are rejected because
+        downstream sampling and cluster-quality calculations require real masses. If None,
+        attached sequence weights or uniform weights of 1.0 are used.
     weighted : bool, default True
         For an STSList only, use its attached weights when ``weights`` is absent.
 
@@ -168,26 +209,31 @@ def wcAggregateCases(
         raw_weights = np.asarray(weights)
         if raw_weights.dtype.kind not in "buifc":
             raise TypeError("invalid 'type' (character) of argument")
-        w = np.asarray(raw_weights, dtype=float).reshape(-1)
+        if np.iscomplexobj(raw_weights):
+            raise TypeError("case weights must be real-valued")
+        w = np.array(raw_weights, dtype=float, copy=True).reshape(-1)
 
-    factor_columns = [_factor_codes_like_r(df[column]) for column in df.columns]
+    factor_columns = [_factor_codes_like_r(column) for _, column in df.items()]
     row_keys = [
         "@@@WC_SEP@@".join(
             "NA" if column[row] == 0 else str(int(column[row])) for column in factor_columns
         )
         for row in range(N)
     ]
-    sorted_keys = sorted(set(row_keys))
-    key_to_group = {key: group for group, key in enumerate(sorted_keys)}
-    inverse = np.asarray([key_to_group[key] for key in row_keys], dtype=int)
-    first_idx = np.asarray([row_keys.index(key) for key in sorted_keys], dtype=int)
-
-    effective_weights = np.full(N, np.nan, dtype=float)
-    effective_weights[: min(N, len(w))] = w[:N]
-    agg_w = np.asarray(
-        [np.sum(effective_weights[inverse == group]) for group in range(len(sorted_keys))],
-        dtype=float,
-    )
+    # R groups with aggregate(), whose factor of keys is ordered by R's
+    # collation: ICU's root order under C.UTF-8 ("1@..." before "10@..."), not
+    # byte order (2026-11-22 integrated audit, L10).
+    members: dict[str, list[int]] = {}
+    for row, key in enumerate(row_keys):
+        members.setdefault(key, []).append(row)
+    sorted_keys = r_sort_strings_or_codepoints(list(members))
+    first_idx = np.asarray([members[key][0] for key in sorted_keys], dtype=int)
+    inverse = np.empty(N, dtype=int)
+    agg_w = np.empty(len(sorted_keys), dtype=float)
+    for group, key in enumerate(sorted_keys):
+        indices = members[key]
+        inverse[indices] = group
+        agg_w[group] = _weight_sum([w[i] if i < len(w) else math.nan for i in indices])
 
     return WCAggregateCasesResult(
         aggIndex=first_idx,

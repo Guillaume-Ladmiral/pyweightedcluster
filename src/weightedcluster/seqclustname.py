@@ -9,6 +9,8 @@ import pandas as pd
 from traminex import STSList, disscenter, seqdef
 from traminex.seqformat import seqformat
 
+from ._utils import r_as_character, r_round
+
 
 def _as_stslist(seqdata: Any) -> STSList:
     if isinstance(seqdata, STSList):
@@ -58,6 +60,9 @@ def seqclustname(
     if bool(pd.isna(groups).any()):
         raise ValueError("'x' and 'w' must have the same length")
 
+    if isinstance(group, pd.Series) and isinstance(group.dtype, pd.CategoricalDtype):
+        group = group.array
+    ordered = isinstance(group, pd.Categorical) and group.ordered
     if isinstance(group, pd.Categorical):
         observed_group_levels = [
             level for level in group.categories if bool(np.any(groups == level))
@@ -103,7 +108,9 @@ def seqclustname(
     if len(group_levels) == 1:
         # R 2.0's single-group disscenter result is unnamed; factor(levels=NULL,
         # labels=ll) retains the label level but makes every observation missing.
-        return pd.Categorical.from_codes(np.full(n, -1, dtype=int), categories=[str(labels[0])])
+        return pd.Categorical.from_codes(
+            np.full(n, -1, dtype=int), categories=[str(labels[0])], ordered=ordered
+        )
 
     base = pd.Categorical(groups, categories=group_levels)
     result_labels = [str(label) for label in labels]
@@ -116,9 +123,19 @@ def seqclustname(
                 [resolved_weights[groups == level].sum() for level in group_levels],
                 dtype=float,
             )
-        percentages = np.round(counts / counts.sum() * 100.0, 1)
+        # R pastes round(prop.table(tt) * 100, 1), so R 4's round and
+        # as.character apply; NumPy's rounding differs on decimal ties
+        # (0.15% gives 0.2 there, 0.1 in R; review finding R2-2).
+        percentages = counts / counts.sum() * 100.0
         result_labels = [
-            f"{label} ({format(float(value), 'g')}%)"
+            f"{label} ({r_as_character(r_round(float(value), 1))}%)"
             for label, value in zip(result_labels, percentages, strict=True)
         ]
-    return base.rename_categories(result_labels)
+    # R's factor(group, levels=..., labels=ll) merges levels whose labels are
+    # equal into one level, keeping the first occurrence's position; pandas
+    # refuses duplicate categories (2026-11-22 integrated audit, M9).
+    unique_labels = list(dict.fromkeys(result_labels))
+    label_code = np.asarray([unique_labels.index(label) for label in result_labels], dtype=int)
+    base_codes = np.asarray(base.codes, dtype=int)
+    codes = np.where(base_codes >= 0, label_code[np.maximum(base_codes, 0)], -1)
+    return pd.Categorical.from_codes(codes, categories=unique_labels, ordered=ordered)

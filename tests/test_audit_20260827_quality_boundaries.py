@@ -5,6 +5,7 @@ from __future__ import annotations
 import inspect
 import math
 import sys
+import warnings
 from collections.abc import Callable, Sequence
 from decimal import Decimal, localcontext
 from typing import Any
@@ -263,7 +264,11 @@ def test_public_fractional_zero_mass_preserves_factor_order_and_undefined_hc(
         result = wcClusterQuality(DISTANCES, labels, weights=[0.0, 1.0, 0.1])
 
     _assert_stats(result["stats"], UNDEFINED_ZERO_MASS_STATS)
-    _assert_stats(result["stats"], PUBLIC_ONLY_STATS)
+    # The zero-weight case is absent from the integer-expanded data, which then
+    # hold a single cluster, so the four Python-only indices are undefined. This
+    # assertion formerly required their unweighted values, which ignored the
+    # weights (finding M2 of the 2026-11-22 integrated audit).
+    _assert_stats(result["stats"], {name: np.nan for name in PUBLIC_ONLY_STATS})
     assert list(result["ASW"]) == expected_keys
     assert list(result["ASWw"]) == expected_keys
     np.testing.assert_allclose(list(result["ASW"].values()), [np.nan, np.nan], equal_nan=True)
@@ -657,19 +662,24 @@ def test_public_cluster_quality_preserves_local_positive_distances() -> None:
     assert result["stats"]["ASWw"] == pytest.approx(5.0 / 6.0, rel=3e-15, abs=0.0)
 
 
-def test_public_cluster_quality_uses_exact_cluster_mass_at_one_boundary() -> None:
+def test_public_cluster_quality_uses_r_rounded_cluster_mass_at_one_boundary() -> None:
+    # The exact cluster mass is 1 - 2**-54; R's xtabs total rounds it to 1.0, so R
+    # computes ASW = 1/3 without warning (live R 4.6.2/WeightedCluster 2.0,
+    # audit/whole-codebase-fix-2026-11-22/probe_m4_exact_mass_r.log). This test
+    # formerly required the exact-mass refusal, which finding M4 of the 2026-11-22
+    # integrated audit identified as an undeclared divergence from R.
     below_one = np.nextafter(1.0, 0.0)
     distances = np.ones((4, 4), dtype=float) - np.eye(4)
 
-    with pytest.warns(UserWarning, match="less than one observation"):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
         result = wcClusterQuality(
             distances,
             [1, 1, 2, 2],
             weights=[below_one, 2.0**-54, 1.0, 1.0],
         )
 
-    assert np.isnan(result["stats"]["ASW"])
-    assert all(np.isnan(value) for value in result["ASW"].values())
+    assert result["stats"]["ASW"] == pytest.approx(1.0 / 3.0, rel=1e-15)
 
 
 def test_compiled_quality_routes_partial_local_distance_underflow_stably() -> None:
@@ -2111,20 +2121,28 @@ def test_fuzzy_ams_keeps_exact_signed_weight_silhouette_products(monkeypatch) ->
     assert result["stats"]["AMS"].hex() == "0x1.ffffffffffffdp-55"
 
 
-def test_asw_rejects_exact_mass_below_one_when_sum_rounds_to_one() -> None:
+def test_asw_accepts_a_mass_that_r_rounds_to_one() -> None:
+    # Exact mass 1 - 2**-54 rounds to 1.0 in R's xtabs total: R returns
+    # [1, 1, 0, 0] (probe_m4_exact_mass_r.log); the former exact-mass refusal was
+    # finding M4 of the 2026-11-22 integrated audit.
     below = np.nextafter(0.5, 0.0)
     distances = np.ones((4, 4), dtype=float) - np.eye(4)
 
-    with pytest.raises(ValueError, match="cluster has less than one observation"):
-        wcSilhouetteObs(
-            distances,
-            [1, 1, 2, 2],
-            weights=[0.5, below, 1.0, 1.0],
-            measure="ASW",
-        )
+    actual = wcSilhouetteObs(
+        distances,
+        [1, 1, 2, 2],
+        weights=[0.5, below, 1.0, 1.0],
+        measure="ASW",
+    )
+
+    np.testing.assert_array_equal(actual, [1.0, 1.0, 0.0, 0.0])
 
 
-def test_asw_retains_exact_mass_above_one_denominator() -> None:
+def test_asw_branches_on_rs_double_cluster_size_above_one() -> None:
+    # Exact mass 1 + 2**-53, but R's double running size is 1.0, so its kernel
+    # zeroes the own-cluster mean and returns [1, 1, 0, 0]
+    # (probe_m4_exact_mass_r.log); this test formerly required the exact-mass
+    # denominator (a negative silhouette), finding M4 of the 2026-11-22 audit.
     above = np.nextafter(0.5, 1.0)
     distances = np.ones((4, 4), dtype=float) - np.eye(4)
 
@@ -2135,8 +2153,7 @@ def test_asw_retains_exact_mass_above_one_denominator() -> None:
         measure="ASW",
     )
 
-    assert actual[0] < 0.0
-    assert actual[0] > -1.0
+    np.testing.assert_array_equal(actual, [1.0, 1.0, 0.0, 0.0])
 
 
 def test_fuzzy_xb_retains_normalized_minimum_positive_membership_ratio() -> None:

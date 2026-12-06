@@ -3,7 +3,10 @@ import os
 import warnings
 from contextlib import ExitStack
 from numbers import Integral
+from threading import RLock
 from typing import Iterator
+
+_THREAD_LIMIT_LOCK = RLock()
 
 
 def _validate_thread_limit(value: int | None, *, name: str) -> int | None:
@@ -26,6 +29,7 @@ def limit_threads(
 ) -> Iterator[None]:
     """Temporarily limit native threadpools and their environment controls.
 
+    Scopes requesting limits serialize across threads and may nest on the same thread.
     Already loaded BLAS and OpenMP runtimes are controlled through
     :mod:`threadpoolctl` when it is installed. The environment variables also
     apply to libraries loaded inside the scope. Without ``threadpoolctl``, the
@@ -45,43 +49,48 @@ def limit_threads(
         "OPENBLAS_NUM_THREADS": openblas,
         "BLAS_NUM_THREADS": blas,
     }
-    old = {}
-    try:
-        for k, v in keys.items():
-            old[k] = os.environ.get(k)
-            if v is not None:
-                os.environ[k] = str(v)
+    if all(value is None for value in keys.values()):
+        yield
+        return
 
-        requested = any(value is not None for value in (omp, mkl, openblas, blas))
+    # Native limits and environment settings are process-wide. A complete
+    # scope owns its snapshot until restoration; same-thread nesting is safe.
+    with _THREAD_LIMIT_LOCK:
+        old = {}
         try:
-            from threadpoolctl import ThreadpoolController
-        except ImportError:
-            if requested:
+            for k, v in keys.items():
+                if v is not None:
+                    old[k] = os.environ.get(k)
+                    os.environ[k] = str(v)
+
+            try:
+                from threadpoolctl import ThreadpoolController
+            except ImportError:
                 warnings.warn(
                     "threadpoolctl is unavailable; only environment controls were set, "
                     "so already loaded native threadpools were not reconfigured",
                     RuntimeWarning,
                     stacklevel=2,
                 )
-            yield
-        else:
-            controller = ThreadpoolController()
-            with ExitStack() as stack:
-                if blas is not None:
-                    stack.enter_context(controller.select(user_api="blas").limit(limits=blas))
-                if mkl is not None:
-                    stack.enter_context(controller.select(internal_api="mkl").limit(limits=mkl))
-                if openblas is not None:
-                    stack.enter_context(
-                        controller.select(internal_api="openblas").limit(limits=openblas)
-                    )
-                if omp is not None:
-                    stack.enter_context(controller.select(user_api="openmp").limit(limits=omp))
                 yield
-    finally:
-        for k, v in old.items():
-            if v is None:
-                if k in os.environ:
-                    del os.environ[k]
             else:
-                os.environ[k] = v
+                controller = ThreadpoolController()
+                with ExitStack() as stack:
+                    if blas is not None:
+                        stack.enter_context(controller.select(user_api="blas").limit(limits=blas))
+                    if mkl is not None:
+                        stack.enter_context(controller.select(internal_api="mkl").limit(limits=mkl))
+                    if openblas is not None:
+                        stack.enter_context(
+                            controller.select(internal_api="openblas").limit(limits=openblas)
+                        )
+                    if omp is not None:
+                        stack.enter_context(controller.select(user_api="openmp").limit(limits=omp))
+                    yield
+        finally:
+            for k, v in old.items():
+                if v is None:
+                    if k in os.environ:
+                        del os.environ[k]
+                else:
+                    os.environ[k] = v

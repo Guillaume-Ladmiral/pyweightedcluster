@@ -25,8 +25,16 @@ file for interpreter selection and standard commands rather than duplicating the
   `--system-site-packages`, so `datasci` itself is never changed:
   `~/miniforge3/envs/datasci/bin/python -m venv --system-site-packages .venv`
 - Do not silently substitute the system Python or another Conda environment.
-- `traminex` is a local sibling dependency and must be installed from the
-  sibling checkout `../PROJECT_TRAMINEX` before installing this project.
+- `traminex` is a local sibling dependency and must be installed in editable mode
+  from the sibling checkout `../PROJECT_TRAMINEX` before installing this project
+  (family decision D5; owner rule of 2026-12-06: the latest traminex is the
+  reference and this project adapts to it). Package import checks the installed
+  traminex against the reviewed commitment: a traminex whose sources differ (a
+  later revision) is used after a `TraminexCompatibilityWarning`, and is refused
+  only with `WEIGHTEDCLUSTER_TRAMINEX_STRICT=1`; a broken or unsafe installation
+  is refused in every mode (owner approval of 2026-12-06). When traminex
+  changes, adapt to it and apply the reviewed manifest update procedure in
+  `docs/maintainers/README.md`, so that the strict mode passes again.
 
 ## Standard Commands
 
@@ -35,12 +43,17 @@ Run commands from the repository root with `.venv/bin/python`:
 - Install/update the local dependency, then this project (the latter builds the
   pybind11 C++ core via scikit-build-core, and installs into `.venv` the extras'
   versions that `datasci` lacks or holds too new, such as `pymc<6.1`):
-  `.venv/bin/python -m pip install --no-deps --no-build-isolation -e ../PROJECT_TRAMINEX`
-  `.venv/bin/python -m pip install --no-build-isolation -e ".[dev,numba]"`
+
+  ```bash
+  .venv/bin/python -m pip install --no-deps --no-build-isolation -e ../PROJECT_TRAMINEX
+  .venv/bin/python -m pip install --no-build-isolation -e ".[dev,numba]"
+  ```
+
 - Run tests (C collation is required by R/ICU parity):
   `LC_ALL=C.UTF-8 LANG=C.UTF-8 .venv/bin/python -m pytest -q`
-- Run live-R parity tests strictly:
-  `LC_ALL=C.UTF-8 LANG=C.UTF-8 WC_PARITY_STRICT=1 .venv/bin/python -m pytest -q`
+- Run strictly (a missing live-R oracle fails instead of skipping, and a
+  traminex that differs from the reviewed commitment is refused at import):
+  `LC_ALL=C.UTF-8 LANG=C.UTF-8 WC_PARITY_STRICT=1 WEIGHTEDCLUSTER_TRAMINEX_STRICT=1 .venv/bin/python -m pytest -q`
 - Run a single test by pattern:  
   `LC_ALL=C.UTF-8 LANG=C.UTF-8 .venv/bin/python -m pytest -q -k "seqclararange"`
 - Run a specific test node:  

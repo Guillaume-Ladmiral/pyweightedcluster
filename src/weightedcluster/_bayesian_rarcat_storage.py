@@ -116,10 +116,13 @@ def _encode_scalar(value: object) -> dict[str, object]:
     if type(value) is str:
         return {"tag": "python_str", "value": value}
     if isinstance(value, np.generic) and value.dtype.kind in "biufU":
+        # np.str_("") has a zero-width dtype, yet tobytes() returns one NUL code
+        # point; store no bytes so the decoder's width check holds (audit L54).
+        raw = b"" if value.dtype.itemsize == 0 else value.tobytes()
         return {
             "tag": "numpy_scalar",
             "dtype": value.dtype.str,
-            "bytes": value.tobytes().hex(),
+            "bytes": raw.hex(),
         }
     raise TypeError(f"unsupported scalar type: {type(value).__name__}")
 
@@ -174,6 +177,10 @@ def _decode_scalar(encoded: object) -> object:
             raise ValueError("numpy scalar tag is malformed") from error
         if dtype.kind not in "biufU" or dtype.hasobject or len(raw) != dtype.itemsize:
             raise ValueError("numpy scalar tag uses an unsupported dtype")
+        if dtype.kind == "U" and dtype.itemsize == 0:
+            # np.str_("") has a zero-width dtype that np.frombuffer cannot read
+            # (2026-11-22 integrated audit, L54).
+            return np.str_("")
         return np.frombuffer(raw, dtype=dtype, count=1)[0]
     raise ValueError(f"unsupported scalar tag: {tag!r}")
 
@@ -307,6 +314,15 @@ class _WriteContext:
         }
 
     def _encode_axis(self, axis: pd.Index) -> dict[str, object]:
+        if isinstance(axis.dtype, pd.CategoricalDtype) or (
+            isinstance(axis.dtype, pd.StringDtype) and str(axis.dtype) != "str"
+        ):
+            # The reader rebuilds an axis from its dtype name; pandas ``string`` and
+            # categorical indexes cannot be rebuilt that way (2026-11-22 audit, L48).
+            raise ValueError(
+                f"the bundle writer cannot serialize a pandas {axis.dtype} index; "
+                "convert it to an object index of Python strings or integers first"
+            )
         return {
             "values": [_encode_scalar(value) for value in axis.tolist()],
             "dtype": str(axis.dtype),
@@ -429,6 +445,18 @@ def _materialize_tree(tree: DataTree) -> DataTree:
     return tree
 
 
+def _frame_dtype(name: str) -> str | pd.StringDtype:
+    if name == "str":
+        # Schema v1 uses "str" for pandas' inferred strings with NaN missing
+        # values. The string alias itself depends on the reader's global options.
+        try:
+            return pd.StringDtype(na_value=np.nan)
+        except TypeError:
+            # pandas 2.2 has no storage-independent NaN-string constructor.
+            return "object"
+    return name
+
+
 class _ReadContext:
     def __init__(self, root: Path, *, allowed_paths: set[str]):
         self.root = root
@@ -460,12 +488,12 @@ class _ReadContext:
         dtype = encoded["dtype"]
         if type(dtype) is not str:
             raise ValueError("serialized pandas axis dtype is malformed")
+        dtype = _frame_dtype(dtype)
         try:
-            array = np.asarray(values, dtype=np.dtype(dtype))
-            axis = pd.Index(array, name=_decode_scalar(encoded["name"]))
+            axis = pd.Index(values, dtype=dtype, name=_decode_scalar(encoded["name"]))
         except (TypeError, ValueError) as error:
             raise ValueError("serialized pandas axis cannot be reconstructed") from error
-        if str(axis.dtype) != dtype:
+        if str(axis.dtype) != str(dtype):
             raise ValueError("serialized pandas axis dtype changed")
         return axis
 
@@ -491,7 +519,9 @@ class _ReadContext:
                 }:
                     raise ValueError("serialized categorical series is malformed")
                 categories = [_decode_scalar(value) for value in item["categories"]]
-                categories_array = np.asarray(categories, dtype=np.dtype(item["categories_dtype"]))
+                categories_array = pd.Index(
+                    categories, dtype=_frame_dtype(item["categories_dtype"])
+                )
                 codes = self.decode(item["codes"])
                 if type(codes) is not np.ndarray or codes.dtype != np.dtype("int64"):
                     raise ValueError("serialized categorical codes are malformed")
@@ -508,10 +538,11 @@ class _ReadContext:
                 if type(values) is not np.ndarray:
                     raise ValueError("serialized primitive series values are malformed")
                 try:
-                    series = pd.Series(values, index=index, dtype=item["dtype"])
+                    dtype = _frame_dtype(item["dtype"])
+                    series = pd.Series(values, index=index, dtype=dtype)
                 except (TypeError, ValueError) as error:
                     raise ValueError("serialized primitive dtype cannot be restored") from error
-                if str(series.dtype) != item["dtype"]:
+                if str(series.dtype) != str(dtype):
                     raise ValueError("serialized primitive dtype changed")
                 decoded_series.append(series)
             else:
@@ -742,7 +773,11 @@ def _payload_kind(path: str) -> str:
 def _inventory(root: Path) -> list[dict[str, object]]:
     payloads: list[dict[str, object]] = []
     for path in sorted(
-        item for item in root.rglob("*") if item.is_file() and item.name != _MANIFEST_PATH
+        item
+        for item in root.rglob("*")
+        # Only the root manifest is outside the inventory; a nested file of the
+        # same name is a payload like any other (2026-11-22 audit, L51).
+        if item.is_file() and item.relative_to(root).as_posix() != _MANIFEST_PATH
     ):
         relative = path.relative_to(root).as_posix()
         payloads.append(
@@ -836,7 +871,7 @@ def _validated_manifest(bundle: Path) -> dict[str, object]:
     actual = sorted(
         item.relative_to(bundle).as_posix()
         for item in bundle.rglob("*")
-        if item.is_file() and item.name != _MANIFEST_PATH
+        if item.is_file() and item.relative_to(bundle).as_posix() != _MANIFEST_PATH
     )
     if actual != paths:
         raise ValueError("bundle has missing or extra payload files")
@@ -1014,11 +1049,13 @@ def write_bayes_rarcat_result(result: _b4.BayesRARCATResult, path: os.PathLike[s
     Publication uses Linux ``renameat2(RENAME_NOREPLACE)`` on one filesystem.
     Unsupported platforms and filesystems fail closed instead of weakening the
     no-replace guarantee. The published bundle is validated before return.
-    When a recorded writer identity remains at a writer-managed pathname after
-    failure, it is left in place and the path is noted on the original
-    exception. Failure handling never renames, deletes, or overwrites an entry,
-    because a pathname identity check cannot make a later cleanup mutation safe
-    against rebinding by an unrelated writer.
+    Before publication, a failed write removes its own temporary directory when
+    that pathname still carries the identity recorded at creation (finding L48
+    of the 2026-11-22 integrated audit); otherwise, and for any failure after
+    publication, the entry is left in place and its path is noted on the
+    original exception. Publication guarantees atomic visibility only: files
+    are not ``fsync``-ed before the rename, so durability across a system crash
+    is not promised (finding L52).
 
     Not reached from ``bayes_rarcat``: this is intentional private API, called
     by the verification suite and by callers outside the public path, and it
@@ -1028,6 +1065,7 @@ def write_bayes_rarcat_result(result: _b4.BayesRARCATResult, path: os.PathLike[s
     result = _b4.validate_bayes_rarcat_result(result)
     if result.status != "pass":
         raise ValueError("only a passing B4 result can be serialized")
+    _refuse_unrepresentable_identifiers(result)
     destination = Path(path)
     parent = destination.parent
     if not parent.exists() or not parent.is_dir():
@@ -1044,8 +1082,17 @@ def write_bayes_rarcat_result(result: _b4.BayesRARCATResult, path: os.PathLike[s
         (temporary / _MANIFEST_PATH).write_bytes(_canonical_json_bytes(manifest))
         restored = _validate_written_bundle(temporary)
         _assert_result_tree_round_trip(result, restored)
+        # mkdtemp creates mode 0700; the published root follows the umask like
+        # any directory the caller creates (2026-11-22 integrated audit, L52).
+        # The mode changes only now, so the directory stays private while it is
+        # written (review finding R1-6 of the 2026-11-22 fix cycle).
+        umask = _process_umask()
+        if umask is not None:
+            os.chmod(temporary, 0o777 & ~umask)
         _publish_directory_noreplace(temporary, destination)
     except BaseException as error:
+        if not _destination_published(destination, temporary):
+            _remove_owned_temporary(error, temporary, expected_identity=temporary_identity)
         _note_failure_artifact_disposition(
             error,
             temporary,
@@ -1053,3 +1100,71 @@ def write_bayes_rarcat_result(result: _b4.BayesRARCATResult, path: os.PathLike[s
         )
         raise
     return destination
+
+
+def _process_umask() -> int | None:
+    """The process umask, read without changing it (Linux ``/proc``), or None."""
+    try:
+        with open("/proc/self/status", encoding="ascii") as handle:
+            for line in handle:
+                if line.startswith("Umask:"):
+                    return int(line.split()[1], 8)
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
+def _destination_published(destination: Path, temporary: Path) -> bool:
+    """True once the temporary directory has been renamed to the destination."""
+    return not temporary.exists() and destination.exists()
+
+
+def _refuse_unrepresentable_identifiers(result: _b4.BayesRARCATResult) -> None:
+    """Refuse observation identifiers the NetCDF round trip cannot preserve.
+
+    Identifiers that are all integers or all strings round-trip. A mixture is
+    stored as fixed-width text whose width changes on reading, so the writer's
+    own round-trip check would fail after the files were written (2026-11-22
+    integrated audit, L48); it is refused before anything is written.
+    """
+    identifiers = list(result.observation_ids)
+    integers = all(
+        isinstance(value, (int, np.integer)) and not isinstance(value, (bool, np.bool_))
+        for value in identifiers
+    )
+    strings = all(isinstance(value, (str, np.str_)) for value in identifiers)
+    if not (integers or strings):
+        raise ValueError(
+            "the bundle writer supports observation identifiers that are all integers "
+            "or all strings; mixed identifiers cannot round-trip through NetCDF"
+        )
+
+
+def _remove_owned_temporary(
+    error: BaseException,
+    temporary: Path,
+    *,
+    expected_identity: tuple[int, int],
+) -> None:
+    """Remove the writer's own unpublished temporary directory after a failure.
+
+    Removal happens only while the pathname still names a real directory with
+    the identity recorded at creation; ``shutil.rmtree`` then works through
+    directory descriptors and refuses symbolic links. A rebinding of the
+    pathname by another writer between that check and the removal is outside
+    this guarantee. Anything else is left in place and noted, as before
+    (2026-11-22 integrated audit, L48).
+    """
+    import shutil
+
+    try:
+        if temporary.is_symlink() or not temporary.is_dir():
+            return
+        if _entry_identity(temporary) != expected_identity:
+            return
+        shutil.rmtree(temporary)
+    except OSError as cleanup_error:
+        error.add_note(
+            f"Could not remove the writer's temporary directory {temporary}: "
+            f"{type(cleanup_error).__name__}: {cleanup_error}"
+        )

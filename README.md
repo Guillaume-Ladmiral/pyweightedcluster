@@ -13,8 +13,8 @@ Python port of key APIs from the R package `WeightedCluster` (Studer), with R-or
 > convergence plan. Any AI assistant should read [AGENTS.md](AGENTS.md) first.
 
 Release status:
-- Current release: `0.1.1` — see [CHANGELOG.md](CHANGELOG.md) for the full version history
-- The version is single-sourced from `pyproject.toml`; `weightedcluster.__version__` reads it
+- Current release: `0.2.0` — see [CHANGELOG.md](CHANGELOG.md) for the full version history
+- The version is single-sourced from `pyproject.toml`; `weightedcluster.__version__` reads installed distribution metadata. Refresh the editable installation after a metadata change.
 - Version strings like `0.2.x`, `0.3.x`, `0.4.x` in archived reports are disowned draft artifacts
 
 Parity target status:
@@ -85,8 +85,8 @@ and `PAMonce` support both representations.
 - `seqclustname`
 
 The five WeightedCluster 2.0 criteria accepted by `seqclararange` are
-`distance`, `DB`, `XB`, `PBM`, and `AMS`; Python-only criteria add `PBC`, `HG`,
-`HGSD`, `ASW`, `ASWw`, `CH`, `R2`, `CHsq`, `R2sq`, and `HC`. Selection
+`distance`, `db`, `xb`, `pbm`, and `ams`; Python-only criteria add `pbc`, `hg`,
+`hgsd`, `asw`, `asww`, `ch`, `r2`, `chsq`, `r2sq`, and `hc`. Result tables use uppercase or mixed-case headings. Selection
 minimizes distance, DB, XB, and HC and maximizes PBM, AMS, PBC, HG, HGSD, ASW,
 ASWw, CH, R2, CHsq, and R2sq. HC therefore follows the minimizing semantics of
 `clustrange` and `clustrangefamily`.
@@ -205,14 +205,15 @@ that name on PyPI; pip takes the other dependencies from PyPI:
 ```bash
 # docs-audit: shell-setup reason="install the published release wheels"
 python -m pip install \
-  https://github.com/Guillaume-Ladmiral/traminex/releases/download/v0.2.3/traminex-0.2.3-py3-none-any.whl \
-  https://github.com/Guillaume-Ladmiral/pyweightedcluster/releases/download/v0.1.1/pyweightedcluster-0.1.1-cp312-cp312-linux_x86_64.whl
+  https://github.com/Guillaume-Ladmiral/traminex/releases/download/v0.3.0/traminex-0.3.0-py3-none-any.whl \
+  https://github.com/Guillaume-Ladmiral/pyweightedcluster/releases/download/v0.2.0/pyweightedcluster-0.2.0-cp312-cp312-linux_x86_64.whl
 ```
 
-This release works with traminex 0.2.3: importing `weightedcluster` checks that
-the installed traminex Python files are exactly those of that release, and stops
-otherwise (see the next section). On another platform or Python version, install
-the source package `pyweightedcluster-0.1.1.tar.gz` from the same release instead
+This release works with traminex 0.3.0: importing `weightedcluster` checks that
+the installed traminex Python files are exactly those of that release; with any other
+traminex it issues a warning, and with `WEIGHTEDCLUSTER_TRAMINEX_STRICT=1` it stops
+(see the next section). On another platform or Python version, install
+the source package `pyweightedcluster-0.2.0.tar.gz` from the same release instead
 of the wheel; pip then compiles the C++ extension, which needs a C++ compiler.
 The ICU library that traminex requires is described in traminex's README.
 
@@ -232,20 +233,31 @@ $PY -m pip install --no-build-isolation -e .
 
 The metadata requirement `traminex>=0.2.0` is a necessary version floor but is
 insufficient to identify the delegated behavior: traminex source has changed
-while its version remained constant. Every `weightedcluster` import first verifies
-the installed provider against the packaged 83-file Python-source commitment
-for reviewed revision `2cbb3472736d0ccce32a291241983a12b8921122`, traminex 0.2.3 (re-pinned
-2026-11-07 from `6e76440b…` and on 2026-11-08 to 0.2.1, 0.2.2, then 0.2.3, through the reviewed procedure). Missing,
-extra, changed, or symlinked Python sources fail closed before delegated symbols
-load. Maintainers must use the reviewed manifest update procedure in
-`docs/maintainers/README.md` when approving a new sibling revision.
+while its version remained constant. Every `weightedcluster` import first checks
+the installed provider against the packaged 85-file Python-source commitment
+for reviewed revision `d391c3e4a149916c0c15bf6601d6f760af6286a8` of the sibling checkout, the traminex 0.3.0 release
+(re-pinned 2026-11-07 from `6e76440b…`, on 2026-11-08 to 0.2.1, 0.2.2, then 0.2.3, on
+2026-11-23 to `5ecc8d89`, on 2026-12-06 to `2a66be25` and on 2026-12-07 to 0.3.0, through
+the reviewed procedure). The 0.2.0 release above carries this commitment. A traminex
+whose version, set of Python sources or source digest differs from the commitment
+(a later revision) is used after a `TraminexCompatibilityWarning`, because the
+family takes the latest traminex as its reference; with the environment variable
+`WEIGHTEDCLUSTER_TRAMINEX_STRICT=1` such a traminex is refused before delegated
+symbols load. Symlinked sources, importable code the commitment does not cover,
+and an absent or unreadable provider are refused in every mode. A direct call to
+`weightedcluster._traminex_compatibility.verify_traminex_compatibility()`, as in
+the CI and wheel checks, refuses every difference. Maintainers must use the
+reviewed manifest update procedure in `docs/maintainers/README.md` when approving
+a new sibling revision.
 Verification is a point-in-time startup check: it detects source replacement
 overlapping the check using file identities and a final reinventory, then caches
-success for the process. It assumes the installed provider tree remains stable
+success (a matching provider; a warned difference is checked again) for the process. It assumes the installed provider tree remains stable
 afterward. Concurrent mutation after the final check is outside the guarantee;
 restart the process to verify the tree again.
 
-For the Bayesian RARCAT workflow, install the bounded optional extra after
+Python 3.11 runs the development and strict live-R profiles with `-m "not qualified_bayesian"`. Python 3.12 runs the complete suite, including conditional sampling, Bambi construction and PyMC dependency checks. Reduced builds use `CMAKE_ARGS=-DWC_BUILD_CORE=OFF`. For a pure consumer on the Bayesian stack, set `WC_DISABLE_NUMBA=1` to disable this package’s JIT kernels while preserving PyTensor’s Numba dependency.
+
+For the Bayesian RARCAT workflow on the qualified Python 3.12 stack, install the bounded optional extra after
 traminex. Its PyMC stack requires the ICU runtime/development libraries used by
 PyICU (`libicu-dev` on Ubuntu 24.04), so install that system package first:
 
@@ -341,7 +353,7 @@ X = np.array([
 cr = seqclararange(
     X,
     R=5,
-    sample_size=4,
+    sample_size=12,
     kvals=[2, 3],
     seqdist_args={"method": "HAM"},
     criteria=("distance",),
@@ -363,8 +375,14 @@ print(bc["stderr"].keys())
 
 ## Known Limitations
 
+- CLARA computes a square distance matrix over distinct aggregated cases for
+  exact full-data quality statistics, including when `keep_diss=False` and
+  `stability=False`. Cached assignment distances serve reporting and retained
+  medoid distances. The quality matrix still requires quadratic storage;
+  sampled or optional quality would require a separate explicit API decision.
 - `wcCmpCluster(maxcluster=..., method='ward')` selects exact `ward.D2` semantics
-  and returns the canonical `ward.D2` key. Explicit names, aliases, and
+  and returns the canonical `ward.D2` key (live R's `wcCmpCluster` rejects
+  `method="ward"`, `"ward.D"` and `"ward.D2"`; see `docs/R_MIGRATION_GUIDE.md`). Explicit names, aliases, and
   `method="all"` share the same stable, deduplicated presentation names.
   Precomputed weighted and unweighted input uses the R-compatible local update;
   input uniqueness cannot exclude intermediate Ward ties. Set

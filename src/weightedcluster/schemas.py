@@ -4,6 +4,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, TypedDict, cast
 
 import numpy as np
 
+from ._utils import IndependentCopy as _IndependentCopy
 from ._validation import validate_integer_control, validate_kvals
 
 
@@ -30,7 +31,7 @@ def _validate_labeled_columns(
 
 
 # Canonical table aliases used by range-like return objects.
-class LabeledStatsTable(dict[str, List[float]]):
+class LabeledStatsTable(_IndependentCopy, dict[str, List[float]]):
     """Column-oriented numeric table carrying R-compatible row/column labels."""
 
     def __init__(
@@ -55,7 +56,7 @@ class LabeledStatsTable(dict[str, List[float]]):
         self.column_names = list(self)
 
 
-class LabeledObjectTable(dict[str, List[object]]):
+class LabeledObjectTable(_IndependentCopy, dict[str, List[object]]):
     """Column-oriented mixed table carrying R-compatible labels."""
 
     def __init__(
@@ -80,7 +81,7 @@ class LabeledObjectTable(dict[str, List[object]]):
         self.column_names = list(self)
 
 
-class ClusteringTable(dict[str, np.ndarray]):
+class ClusteringTable(_IndependentCopy, dict[str, np.ndarray]):
     """Named clustering columns with explicit positional column metadata."""
 
     def __init__(
@@ -129,7 +130,7 @@ ClusteringMap = Dict[str, np.ndarray]
 BootByKStats = Dict[int, Dict[str, List[float]]]
 
 
-class ClustrangeResult(dict[str, Any]):
+class ClustrangeResult(_IndependentCopy, dict[str, Any]):
     """R-compatible typed mapping while retaining historical ``result[key]`` access."""
 
     def __init__(
@@ -156,7 +157,7 @@ class KMedRangeResult(ClustrangeResult):
     """Typed ``clustrange`` mapping returned by :func:`wcKMedRange`."""
 
 
-class ClustrangeFamilyResult(dict[str, Any]):
+class ClustrangeFamilyResult(_IndependentCopy, dict[str, Any]):
     """Typed ``clustrangefamily`` mapping retaining historical key access."""
 
     def __init__(
@@ -169,7 +170,7 @@ class ClustrangeFamilyResult(dict[str, Any]):
         self.r_class = [str(value) for value in r_class]
 
 
-class ClustrangeFamilyParam(dict[str, object]):
+class ClustrangeFamilyParam(_IndependentCopy, dict[str, object]):
     """Exact R parameters with non-R compatibility metadata off-table."""
 
     def __init__(
@@ -181,12 +182,8 @@ class ClustrangeFamilyParam(dict[str, object]):
         super().__init__(values)
         self.additions = dict(additions or {})
 
-    def copy(self) -> "ClustrangeFamilyParam":
-        """Copy the exact R mapping and its separate Python metadata."""
-        return type(self)(self, additions=self.additions)
 
-
-class BootClustrangeResult(dict[str, Any]):
+class BootClustrangeResult(_IndependentCopy, dict[str, Any]):
     """Exact R ``bootclustrange`` fields with Python diagnostics off-table."""
 
     def __init__(
@@ -199,12 +196,8 @@ class BootClustrangeResult(dict[str, Any]):
         self.r_class = ["bootclustrange", "clustrange", "list"]
         self.additions = dict(additions or {})
 
-    def copy(self) -> "BootClustrangeResult":
-        """Copy the exact R mapping and its separate Python metadata."""
-        return type(self)(self, additions=self.additions)
 
-
-class ClustassocResult(dict[str, Any]):
+class ClustassocResult(_IndependentCopy, dict[str, Any]):
     """Exact R ``clustassoc`` table with Python diagnostics off-table."""
 
     def __init__(
@@ -214,18 +207,20 @@ class ClustassocResult(dict[str, Any]):
         row_names: Sequence[str],
         additions: Mapping[str, object] | None = None,
     ) -> None:
-        super().__init__(values)
+        # Own the columns: the caller's lists were aliased (audit L41).
+        super().__init__(
+            {
+                key: list(value) if isinstance(value, list) else value
+                for key, value in values.items()
+            }
+        )
         self.r_class = ["clustassoc", "data.frame"]
         self.row_names = [str(value) for value in row_names]
         self.column_names = list(self)
         self.additions = dict(additions or {})
 
-    def copy(self) -> "ClustassocResult":
-        """Copy the exact R table and its separate Python metadata."""
-        return type(self)(self, row_names=self.row_names, additions=self.additions)
 
-
-class SeqClaraResult(dict[str, Any]):
+class SeqClaraResult(_IndependentCopy, dict[str, Any]):
     """R-compatible ``seqclara`` best-iteration payload."""
 
     def __init__(self, values: Mapping[str, object]) -> None:
@@ -247,7 +242,7 @@ class SeqClaraRangeFamilyResult(ClustrangeFamilyResult):
         super().__init__(values, r_class=("seqclarafamily", "clustrangefamily"))
 
 
-class SeqNullCQIResult(dict[str, Any]):
+class SeqNullCQIResult(_IndependentCopy, dict[str, Any]):
     """Exact R ``seqnullcqi`` fields with Python conveniences off-table."""
 
     def __init__(
@@ -259,10 +254,6 @@ class SeqNullCQIResult(dict[str, Any]):
         super().__init__(values)
         self.r_class = ["seqnullcqi"]
         self.additions = dict(additions or {})
-
-    def copy(self) -> "SeqNullCQIResult":
-        """Copy the exact R mapping and its separate Python metadata."""
-        return type(self)(self, additions=self.additions)
 
 
 def rows_to_table(

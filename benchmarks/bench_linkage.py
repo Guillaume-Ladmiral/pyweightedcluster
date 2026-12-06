@@ -89,14 +89,17 @@ def benchmark(sizes: list[int], repeats: int, seed: int) -> dict[str, object]:
             {
                 "n": size,
                 "median_seconds": median,
-                "seconds_per_n_cubed": median / float(size**3),
+                "seconds_per_n_squared": median / float(size**2),
                 "samples_seconds": samples,
             }
         )
     return {
-        "schema_version": "1.0",
+        "schema_version": "1.1",
         "operation": "weightedcluster.cmpcluster._linkage_hclust(method='ward.d')",
-        "complexity_model": "O(N^3) time and O(N^2) memory per replicate",
+        # ward.d runs the nearest-neighbour-chain port of fastcluster::hclust:
+        # quadratic time (0.013 s at N = 250 to 0.22 s at N = 2,000 in the
+        # 2026-11-22 audit's measurement, finding L57).
+        "complexity_model": "O(N^2) time (nearest-neighbour chain) and O(N^2) memory per replicate",
         "equivalence": equivalence,
         "timings": timings,
     }

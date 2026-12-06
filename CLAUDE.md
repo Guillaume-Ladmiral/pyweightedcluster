@@ -26,19 +26,29 @@ contract is part of reproducible R/ICU comparison, not an optional shell hint.
 
 ## Codebase knowledge
 
-**Updated 2026-09-02:** a codebase-memory graph index for this repository now
-exists and may be used. It was observed indexed at 2026-08-31 13:02:53 UTC —
-current at commit `0716722` — with 11,498 nodes and 36,384 edges, and appears
-to refresh automatically as a watched project. Its only recorded parse gaps
-are the vendored R package's C++ macro bodies under `orig_R_pkg/*/src/` and
-two JSON fixtures; treat graph coverage as best-effort and verify cited paths
-against the source. (Historical record: as of 2026-08-24 no index existed —
-finding F-09 of that audit — and the then-dangling instruction to use one was
-removed rather than made true by creating it. The maintainer authorized index
-use on 2026-09-02.)
+**Current facts (observed 2026-11-20).** A codebase-memory graph index for
+this repository exists and may be used: 11,475 nodes and 35,293 edges, indexed
+2026-11-20T15:22:44Z at HEAD `7281ac1`. Automatic refreshing is **disabled by
+policy** — the harness-level Codebase Memory configuration keeps the watcher
+off, and creating or refreshing an index requires an explicit owner request
+for that exact index. Treat the graph as a navigation aid: its parse coverage
+is best-effort, and any path it cites must be verified against the source
+before a claim rests on it. The maintainer authorized index use on 2026-09-02.
+
+*(Historical record, kept as dated evidence: the index was first observed on
+2026-08-31 13:02:53 UTC — current at commit `0716722` — with 11,498 nodes and
+36,384 edges, and was then described as appearing to refresh automatically as
+a watched project. The active policy and the observed `index_status` of
+2026-11-20 (`watched: false`, `reason: watcher_disabled`) both contradict
+that description, so it is retained here only as history. Its only recorded
+parse gaps were the vendored R package's C++ macro bodies under
+`orig_R_pkg/*/src/` and two JSON fixtures. As of 2026-08-24 no index existed
+— finding F-09 of that audit — and the then-dangling instruction to use one
+was removed rather than made true by creating it.)*
 
 Discover code with ordinary reading and search; use the graph index for
-structural queries when helpful. The `graphify-out/` directory, a
+structural queries when helpful, checking index status and coverage first. The
+`graphify-out/` directory, a
 historical snapshot generated on 2026-08-10, was removed on 2026-10-26 (family
 supervision plan, owner decisions D2 and D3); it remains in git history and was
 never current authority.

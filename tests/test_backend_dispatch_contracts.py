@@ -138,7 +138,6 @@ def _run_call_time_medoid_consumer(name: str, monkeypatch: pytest.MonkeyPatch) -
         Ds=D,
         k=2,
         sample_weights=weights,
-        pam_n_init=1,
         seed_run=23,
         X=X,
         Xs=X,

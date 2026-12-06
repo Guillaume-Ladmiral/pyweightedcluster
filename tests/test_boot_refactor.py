@@ -181,11 +181,18 @@ def test_prepare_bootstrap_controls_routes_medoids_and_unknown_sampling_and_chec
         ).sampling
         == "medoids"
     )
-    assert (
+    # R draws at random for an unknown sampling value; since the 2026-11-22
+    # integrated audit (L29) a typo is refused and "medoids" without CLARA
+    # medoids is reported as the random draw it is.
+    with pytest.raises(ValueError, match="sampling must be one of"):
         _prepare_bootstrap_controls(
             _control_inputs(), sampling="source-style", strata=None, replay_samples=None
+        )
+    assert (
+        _prepare_bootstrap_controls(
+            _control_inputs(sample_size=4), sampling="medoids", strata=None, replay_samples=None
         ).sampling
-        == "source-style"
+        == "random"
     )
     with pytest.raises(ValueError, match="cannot take a sample larger than the population"):
         _prepare_bootstrap_controls(
@@ -301,11 +308,15 @@ def test_build_bootstrap_worker_context_preserves_contract_shapes_without_mutati
         "strata_idx",
         "medoids_idx",
         "seqdist_args",
+        # The void code of a variable-length STSList (None for a plain array) reaches
+        # every replicate distance (2026-11-22 integrated audit, H1).
+        "void_code",
         "kvals",
         "clustering",
         "expected_unique",
         "replay_samples",
     ]
+    assert context["void_code"] is None
     assert context["seed"] == 91
     assert context["N"] == 6
     assert context["kvals"] == [2, 3]
@@ -480,20 +491,9 @@ def test_build_bootclustrange_result_preserves_literal_result_contract_and_copie
         "R2sq": [10.0, 21.0],
         "HC": [11.0, 22.0],
     }
-    assert result["stderr"] == pytest.approx(
-        {
-            "PBC": [1.4142135623730951, 2.8284271247461903],
-            "HG": [1.4142135623730951, 2.8284271247461903],
-            "HGSD": [1.4142135623730951, 2.8284271247461903],
-            "ASW": [1.4142135623730951, 2.8284271247461903],
-            "ASWw": [1.4142135623730951, 2.8284271247461903],
-            "CH": [1.4142135623730951, 2.8284271247461903],
-            "R2": [1.4142135623730951, 2.8284271247461903],
-            "CHsq": [1.4142135623730951, 2.8284271247461903],
-            "R2sq": [1.4142135623730951, 2.8284271247461903],
-            "HC": [1.4142135623730951, 2.8284271247461903],
-        }
-    )
+    assert result["stderr"].keys() == result["meant"].keys()
+    for errors in result["stderr"].values():
+        assert errors == pytest.approx([1.4142135623730951, 2.8284271247461903])
     assert list(result.additions) == [
         "sampling",
         "R",

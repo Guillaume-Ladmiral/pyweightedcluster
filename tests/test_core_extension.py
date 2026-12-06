@@ -6,7 +6,11 @@ import textwrap
 import numpy as np
 import pytest
 
-from weightedcluster import _wc_core
+
+@pytest.fixture(name="_wc_core")
+def core_fixture():
+    return pytest.importorskip("weightedcluster._wc_core")
+
 
 OWNED_CORE_SYMBOLS = {"weighted_medoids", "cluster_quality"}
 FOREIGN_DISTANCE_SYMBOLS = {
@@ -21,14 +25,14 @@ FOREIGN_DISTANCE_SYMBOLS = {
 }
 
 
-def test_compiled_core_exports_only_owned_algorithm_symbols():
+def test_compiled_core_exports_only_owned_algorithm_symbols(_wc_core):
     exported = {name for name in dir(_wc_core) if not name.startswith("_")}
 
     assert OWNED_CORE_SYMBOLS <= exported
     assert FOREIGN_DISTANCE_SYMBOLS.isdisjoint(exported)
 
 
-def test_weighted_medoids():
+def test_weighted_medoids(_wc_core):
     # simple square distance matrix
     X = np.array(
         [
@@ -57,14 +61,14 @@ def test_weighted_medoids():
         np.array([0.5, 2.0], dtype=float),
     ),
 )
-def test_compiled_medoids_rejects_invalid_initialization(initial):
+def test_compiled_medoids_rejects_invalid_initialization(_wc_core, initial):
     D = np.abs(np.arange(4.0)[:, None] - np.arange(4.0)[None, :])
 
     with pytest.raises(ValueError, match="init_medoids"):
         _wc_core.weighted_medoids(D, 2, init_medoids=initial)
 
 
-def test_compiled_label_validation_cannot_escape_as_native_memory_error():
+def test_compiled_label_validation_cannot_escape_as_native_memory_error(_wc_core):
     script = textwrap.dedent("""
         import json
         import numpy as np
@@ -94,7 +98,7 @@ def test_compiled_label_validation_cannot_escape_as_native_memory_error():
     assert len(json.loads(completed.stdout)) == 3
 
 
-def test_compiled_kernels_reject_nonfinite_inputs():
+def test_compiled_kernels_reject_nonfinite_inputs(_wc_core):
     D = np.array([[0.0, np.inf], [np.inf, 0.0]])
     finite_D = np.array([[0.0, 1.0], [1.0, 0.0]])
 

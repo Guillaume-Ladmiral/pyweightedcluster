@@ -26,8 +26,10 @@ def _flexible_tie_distances(delta: float, scale: float = 1.0) -> np.ndarray:
     return distances * scale
 
 
-def _expected_flexible_heights(delta: float) -> np.ndarray:
-    if delta > 0.0:
+def _expected_flexible_heights(delta: float, *, right_first: bool | None = None) -> np.ndarray:
+    if right_first is None:
+        right_first = delta > 0.0
+    if right_first:
         return np.array(
             [
                 1.0,
@@ -52,7 +54,11 @@ def _expected_flexible_heights(delta: float) -> np.ndarray:
         pytest.param(5e-13, 1.0, (0, 2), id="near-tie-right"),
         pytest.param(5e-13, 1e-9, (0, 2), id="near-tie-right-small-scale"),
         pytest.param(5e-13, 1e9, (0, 2), id="near-tie-right-large-scale"),
-        pytest.param(0.0, 1.0, (0, 1), id="exact-tie-deterministic"),
+        # An exact tie follows cluster::agnes, which merges the last tied pair in
+        # index order: (0, 2), not (0, 1) as this case formerly required (finding
+        # M8 of the 2026-11-22 integrated audit; live-R tie fixtures in
+        # tests/test_fix_20261122_hierarchy.py).
+        pytest.param(0.0, 1.0, (0, 2), id="exact-tie-agnes-last-pair"),
         pytest.param(-5e-13, 1.0, (0, 1), id="near-tie-left"),
     ],
 )
@@ -70,7 +76,7 @@ def test_flexible_beta_uses_exact_distance_ordering(
     np.testing.assert_array_equal(hierarchy[0, :2], first_pair)
     np.testing.assert_allclose(
         hierarchy[:, 2],
-        _expected_flexible_heights(delta) * scale,
+        _expected_flexible_heights(delta, right_first=first_pair == (0, 2)) * scale,
         rtol=3e-15,
         atol=0.0,
     )

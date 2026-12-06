@@ -194,7 +194,9 @@ def test_irrelevant_cache_compiled_and_metadata_files_are_excluded(
     cache = root / "__pycache__"
     cache.mkdir()
     (cache / "provider.cpython-312.pyc").write_bytes(b"compiled-cache")
-    (root / "native.so").write_bytes(b"compiled-extension")
+    # A native extension outside __pycache__ is importable code the commitment
+    # does not cover; since the 2026-11-22 integrated audit (L44) it is refused
+    # (tests/test_fix_20261122_validation.py), so it is no longer placed here.
     metadata = root / "traminex-0.0.8.dist-info"
     metadata.mkdir()
     (metadata / "METADATA").write_text("Version: different text\n", encoding="utf-8")
@@ -419,6 +421,7 @@ def test_dirty_temporary_copy_fails_without_mutating_real_sibling(
 def test_clean_runner_rejects_changed_source_before_importing_delegated_symbols(
     tmp_path: Path,
 ) -> None:
+    """In strict mode a changed traminex is refused before any of its code runs."""
     copied_root = tmp_path / "traminex"
     shutil.copytree(TRAMINEX_ROOT, copied_root)
     marker = tmp_path / "traminex-imported"
@@ -427,10 +430,10 @@ def test_clean_runner_rejects_changed_source_before_importing_delegated_symbols(
         "raise AssertionError('delegated traminex symbols imported before verification')\n",
         encoding="utf-8",
     )
-    dist_info = tmp_path / "traminex-0.2.3.dist-info"
+    dist_info = tmp_path / "traminex-0.3.0.dist-info"
     dist_info.mkdir()
     (dist_info / "METADATA").write_text(
-        "Metadata-Version: 2.1\nName: traminex\nVersion: 0.2.3\n",
+        "Metadata-Version: 2.1\nName: traminex\nVersion: 0.3.0\n",
         encoding="utf-8",
     )
     script = (
@@ -443,6 +446,7 @@ def test_clean_runner_rejects_changed_source_before_importing_delegated_symbols(
     env = {
         **os.environ,
         "PYTHONPATH": os.pathsep.join([str(tmp_path), str(REPO_ROOT / "src")]),
+        "WEIGHTEDCLUSTER_TRAMINEX_STRICT": "1",
     }
 
     completed = subprocess.run(
@@ -455,7 +459,9 @@ def test_clean_runner_rejects_changed_source_before_importing_delegated_symbols(
     )
 
     assert completed.returncode != 0
-    assert "TraminexCompatibilityError" in completed.stderr
+    assert "TraminexCompatibilityError" in completed.stderr or (
+        "TraminexRevisionMismatch" in completed.stderr
+    )
     assert "delegated traminex symbols imported" not in completed.stderr
     assert not marker.exists()
 
@@ -463,10 +469,10 @@ def test_clean_runner_rejects_changed_source_before_importing_delegated_symbols(
 def test_clean_runner_accepts_matching_temporary_sibling_copy(tmp_path: Path) -> None:
     copied_root = tmp_path / "traminex"
     shutil.copytree(TRAMINEX_ROOT, copied_root)
-    dist_info = tmp_path / "traminex-0.2.3.dist-info"
+    dist_info = tmp_path / "traminex-0.3.0.dist-info"
     dist_info.mkdir()
     (dist_info / "METADATA").write_text(
-        "Metadata-Version: 2.1\nName: traminex\nVersion: 0.2.3\n",
+        "Metadata-Version: 2.1\nName: traminex\nVersion: 0.3.0\n",
         encoding="utf-8",
     )
     script = (
@@ -496,3 +502,202 @@ def test_clean_runner_accepts_matching_temporary_sibling_copy(tmp_path: Path) ->
 
     assert completed.returncode == 0, completed.stderr
     assert completed.stdout.strip() == "clean-runner commitment verified"
+
+
+# --- Import-time mode (owner decision of 2026-12-06: the latest traminex is the reference) ---
+
+STRICT_ENV = "WEIGHTEDCLUSTER_TRAMINEX_STRICT"
+
+
+def _mutate(
+    root: Path, commitment: dict[str, object], mutation: str
+) -> tuple[dict[str, object], str]:
+    """Make the installed package differ from the commitment; return the commitment and version."""
+    if mutation == "digest":
+        (root / "provider.py").write_text("def delegated():\n    return 2\n", encoding="utf-8")
+    elif mutation == "inventory":
+        (root / "added.py").write_text("ADDED = True\n", encoding="utf-8")
+    elif mutation == "version":
+        return commitment, "0.0.9"
+    return commitment, "0.0.8"
+
+
+@pytest.mark.parametrize(
+    ("mutation", "message"),
+    [
+        ("digest", "digest mismatch"),
+        ("inventory", "inventory mismatch"),
+        ("version", "version mismatch"),
+    ],
+)
+def test_import_time_mode_warns_for_a_different_revision_without_caching(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mutation: str, message: str
+) -> None:
+    compatibility = _compatibility_module()
+    root = _package(tmp_path)
+    commitment, version = _mutate(root, _commitment(root), mutation)
+    _configure(monkeypatch, compatibility, root, commitment, version=version)
+    monkeypatch.delenv(STRICT_ENV, raising=False)
+
+    for _ in range(2):  # a warned difference is checked again, not cached
+        with pytest.warns(compatibility.TraminexCompatibilityWarning, match=message):
+            compatibility.verify_traminex_compatibility(strict=None)
+    assert compatibility._VERIFIED is False
+
+
+@pytest.mark.parametrize("value", ["1", "TRUE", " yes ", "On"])
+def test_import_time_mode_refuses_a_different_revision_in_strict_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    compatibility = _compatibility_module()
+    root = _package(tmp_path)
+    commitment, version = _mutate(root, _commitment(root), "digest")
+    _configure(monkeypatch, compatibility, root, commitment, version=version)
+    monkeypatch.setenv(STRICT_ENV, value)
+
+    with pytest.raises(compatibility.TraminexRevisionMismatch, match="digest mismatch"):
+        compatibility.verify_traminex_compatibility(strict=None)
+    assert compatibility._VERIFIED is False
+
+
+@pytest.mark.parametrize("value", ["", "0", "false", "no", "off", "strict"])
+def test_other_environment_values_keep_the_ordinary_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    compatibility = _compatibility_module()
+    root = _package(tmp_path)
+    commitment, version = _mutate(root, _commitment(root), "digest")
+    _configure(monkeypatch, compatibility, root, commitment, version=version)
+    monkeypatch.setenv(STRICT_ENV, value)
+
+    with pytest.warns(compatibility.TraminexCompatibilityWarning):
+        compatibility.verify_traminex_compatibility(strict=None)
+
+
+def test_direct_call_stays_strict_whatever_the_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    compatibility = _compatibility_module()
+    root = _package(tmp_path)
+    commitment, version = _mutate(root, _commitment(root), "digest")
+    _configure(monkeypatch, compatibility, root, commitment, version=version)
+    monkeypatch.delenv(STRICT_ENV, raising=False)
+
+    with pytest.raises(compatibility.TraminexRevisionMismatch, match="digest mismatch"):
+        compatibility.verify_traminex_compatibility()
+
+
+def test_strict_false_warns_even_when_the_environment_is_strict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    compatibility = _compatibility_module()
+    root = _package(tmp_path)
+    commitment, version = _mutate(root, _commitment(root), "version")
+    _configure(monkeypatch, compatibility, root, commitment, version=version)
+    monkeypatch.setenv(STRICT_ENV, "1")
+
+    with pytest.warns(compatibility.TraminexCompatibilityWarning, match="version mismatch"):
+        compatibility.verify_traminex_compatibility(strict=False)
+
+
+def test_matching_package_passes_and_is_cached_in_import_time_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    compatibility = _compatibility_module()
+    root = _package(tmp_path)
+    _configure(monkeypatch, compatibility, root, _commitment(root))
+    monkeypatch.delenv(STRICT_ENV, raising=False)
+
+    import warnings as _warnings
+
+    with _warnings.catch_warnings():
+        _warnings.simplefilter("error")
+        compatibility.verify_traminex_compatibility(strict=None)
+    assert compatibility._VERIFIED is True
+
+
+@pytest.mark.parametrize("breakage", ["symlinked source", "uncovered bytecode", "absent package"])
+def test_import_time_mode_still_refuses_a_broken_installation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, breakage: str
+) -> None:
+    compatibility = _compatibility_module()
+    root = _package(tmp_path)
+    commitment = _commitment(root)
+    _configure(monkeypatch, compatibility, root, commitment)
+    monkeypatch.delenv(STRICT_ENV, raising=False)
+    if breakage == "symlinked source":
+        target = tmp_path / "outside.py"
+        target.write_text("def delegated():\n    return 1\n", encoding="utf-8")
+        (root / "provider.py").unlink()
+        (root / "provider.py").symlink_to(target)
+        expected = "symlink"
+    elif breakage == "uncovered bytecode":
+        (root / "provider.pyc").write_bytes(b"not covered by the commitment")
+        expected = "importable code the commitment does not cover"
+    else:
+        monkeypatch.setattr(compatibility, "_find_package_spec", lambda _name: None)
+        expected = "package is absent"
+
+    with pytest.raises(compatibility.TraminexCompatibilityError, match=expected) as raised:
+        compatibility.verify_traminex_compatibility(strict=None)
+    assert not isinstance(raised.value, compatibility.TraminexRevisionMismatch)
+    assert compatibility._VERIFIED is False
+
+
+def test_package_init_uses_the_import_time_mode() -> None:
+    import ast
+
+    package_init = REPO_ROOT / "src" / "weightedcluster" / "__init__.py"
+    tree = ast.parse(package_init.read_text(encoding="utf-8"))
+    calls = [
+        node.value
+        for node in tree.body
+        if isinstance(node, ast.Expr)
+        and isinstance(node.value, ast.Call)
+        and isinstance(node.value.func, ast.Name)
+        and node.value.func.id == "_verify_traminex_compatibility"
+    ]
+    assert len(calls) == 1
+    keywords = {keyword.arg: keyword.value for keyword in calls[0].keywords}
+    assert set(keywords) == {"strict"}
+    assert isinstance(keywords["strict"], ast.Constant) and keywords["strict"].value is None
+
+
+def test_clean_runner_imports_a_changed_traminex_with_a_warning_outside_strict_mode(
+    tmp_path: Path,
+) -> None:
+    """Outside strict mode a different traminex revision is used, after a warning."""
+    copied_root = tmp_path / "traminex"
+    shutil.copytree(TRAMINEX_ROOT, copied_root)
+    changed = copied_root / "__init__.py"
+    changed.write_bytes(changed.read_bytes() + b"\n# a later traminex revision\n")
+    dist_info = tmp_path / "traminex-0.3.0.dist-info"
+    dist_info.mkdir()
+    (dist_info / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: traminex\nVersion: 0.3.0\n",
+        encoding="utf-8",
+    )
+    script = (
+        "import sys\n"
+        "sys.meta_path[:] = [finder for finder in sys.meta_path "
+        "if not ('editable' in getattr(finder, '__module__', '').lower() "
+        "and 'traminex' in getattr(finder, '__module__', '').lower())]\n"
+        "import weightedcluster, traminex\n"
+        "print(traminex.__file__)\n"
+    )
+    env = {key: value for key, value in os.environ.items() if key != STRICT_ENV}
+    env["PYTHONPATH"] = os.pathsep.join([str(tmp_path), str(REPO_ROOT / "src")])
+
+    completed = subprocess.run(
+        [sys.executable, "-W", "default", "-c", script],
+        cwd=tmp_path,
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    assert "TraminexCompatibilityWarning" in completed.stderr
+    assert "digest mismatch" in completed.stderr
+    assert Path(completed.stdout.strip()).resolve() == changed.resolve()

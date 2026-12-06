@@ -11,12 +11,19 @@ import numpy as np
 import pandas as pd
 from traminex import STSList, seqdef
 
+# traminex's implementation of R's ``[.data.frame`` rule for repeated rows (the
+# first occurrence keeps its typed ID; later ones get R's suffixes, "p1.1",
+# "10.2"). It is private: traminex exposes no public row selection, and the
+# packaged content commitment pins its exact source (DUPLICATES.md, 2026-11-23).
+from traminex.sequences import _selected_sequence_ids
+
 from ._constants import FUZZY_CONVERGENCE_TOL, FUZZY_MAX_ITER
 from ._fallback import (
     _component_less,
     _pam_requires_exact_objectives,
     _weighted_medoids_objective_component,
 )
+from ._r_collation import r_sort_strings_or_codepoints
 from ._utils import generate_random_seed
 from ._validation import validate_distance_matrix, validate_integer_control, validate_kvals
 
@@ -75,7 +82,14 @@ def _copy_sts_rows(
     *,
     weights: np.ndarray | None,
 ) -> STSList:
-    """Take STS rows while preserving sequence metadata and duplicate IDs.
+    """Take STS rows while preserving sequence metadata, naming repeated rows as R does.
+
+    R's ``fuzzyseqplot`` expands ``seqdata[rep(1:nrow(seqdata), ncol(group)), ]``,
+    and R's row selection makes repeated row names unique: the first occurrence
+    keeps its ID, later ones become ``p1.1``, ``p1.2``. traminex refuses duplicate
+    sequence IDs since revision ``5ecc8d89`` (as R refuses duplicate
+    ``row.names``), so the copy takes those R names; the original identities
+    travel beside it as ``source_ids``.
 
     ``weights`` may be ``None``, and must be when the vector to carry contains a
     non-finite or negative value. ``traminex.sequences.STSList`` requires finite,
@@ -87,7 +101,7 @@ def _copy_sts_rows(
     rather than inside it.  See ``docs/maintainers/TECHNICAL_DEBT.md`` item 6.
     """
     indexes = np.asarray(positions, dtype=int).reshape(-1)
-    ids = None if seqdata.ids is None else [seqdata.ids[index] for index in indexes]
+    ids = _selected_sequence_ids(seqdata.ids, indexes.tolist())
     return STSList(
         data=seqdata.data[indexes].copy(),
         alphabet=list(seqdata.alphabet),
@@ -212,12 +226,19 @@ def _prepare_fuzzyseqplot_data(
     resolved_sortv = (
         retained_memberships.copy() if isinstance(sortv, str) and sortv == "membership" else sortv
     )
+    # R hands the retained labels to seqplot, whose TraMineR:::group() makes a
+    # factor of paste("", as.factor(labels)): only groups with a retained row
+    # get a panel, ordered as R sorts those pasted strings (C.UTF-8 collation,
+    # so "1", "10", "2" beyond nine groups). 2026-11-22 integrated audit, L23.
+    present = list(dict.fromkeys(groups[retained].tolist()))
+    by_text = {" " + str(label): label for label in reversed(present)}
+    group_levels = tuple(by_text[text] for text in r_sort_strings_or_codepoints(list(by_text)))
     return {
         "seqdata": expanded,
         "plot_weights": retained_plot_weights,
         "complete_plot_weights": complete_plot_weights,
         "group": groups[retained].copy(),
-        "group_levels": tuple(group_names),
+        "group_levels": group_levels,
         "membership": retained_memberships,
         "source_indices": retained_indices.copy(),
         "source_ids": source_ids,
@@ -533,10 +554,26 @@ def _render_fuzzyseqplot_panels(
     return figure, returned_axes
 
 
+class _DefaultThreshold(float):
+    """R's default ``membership.threashold`` of 0, told apart from an explicit 0.
+
+    It is the float 0 everywhere else and prints as ``0`` in the signature;
+    only its identity shows that the caller left the argument out, so an
+    explicit 0 beside the ``membership_threshold`` alias is a clash
+    (independent review of the 2026-11-22 cycle).
+    """
+
+    def __repr__(self) -> str:
+        return "0"
+
+
+_DEFAULT_THRESHOLD = _DefaultThreshold(0.0)
+
+
 def fuzzyseqplot(
     seqdata: Any,
     group: Any = None,
-    membership_threashold: float = 0,
+    membership_threashold: float = _DEFAULT_THRESHOLD,
     type: str = "i",
     members_weighted: bool = True,
     memb_exp: float = 1,
@@ -544,7 +581,9 @@ def fuzzyseqplot(
 ):
     """Plot sequences using WeightedCluster 2.0 fuzzy-membership semantics.
 
-    ``membership_threashold`` intentionally preserves the upstream spelling.
+    ``membership_threashold`` intentionally preserves the upstream spelling;
+    ``membership_threshold`` is accepted as an alias. Groups with no retained
+    row get no panel, and panels follow R's group-level order.
     Membership-bearing mappings/objects provide the Python fanny-equivalent
     protocol. Non-index rendering is delegated to public
     :func:`traminex.seqplot`; weighted index cells are drawn locally from
@@ -556,6 +595,16 @@ def fuzzyseqplot(
     ``members_weighted=False``, which retains membership-only R weights.
     """
     sortv = plot_kwargs.pop("sortv", None)
+    if "membership_threshold" in plot_kwargs:
+        # Accept the correct spelling beside R's ``membership_threashold``
+        # (2026-11-22 integrated audit, L61).
+        alias = plot_kwargs.pop("membership_threshold")
+        if membership_threashold is not _DEFAULT_THRESHOLD:
+            raise TypeError(
+                "fuzzyseqplot() got both membership_threashold (R's spelling) and "
+                "membership_threshold; give only one"
+            )
+        membership_threashold = alias
     if "with.legend" in plot_kwargs:
         if "with_legend" in plot_kwargs:
             raise TypeError("with_legend was specified more than once")
@@ -607,7 +656,7 @@ def wcFuzzyRange(
     weights: Optional[np.ndarray] = None,
     dnoise: Optional[float] = None,
     dlambda: Optional[float] = None,
-    eta: Optional[np.ndarray] = None,
+    eta: Optional[np.ndarray | Mapping[int, np.ndarray]] = None,
     pam_n_init: int = 2,
     random_state: Optional[int] = None,
     crisp_labels: bool = False,
@@ -621,7 +670,10 @@ def wcFuzzyRange(
       refused here; call `fcmdd` directly for them (see Notes).
     - m: fuzziness parameter (>1)
     - weights: optional length-N weights
-    - eta: PCMdd's length-K typicality scales (required for PCMdd)
+    - eta: PCMdd's typicality scales (required for PCMdd): a length-K vector
+      when ``kvals`` has one value, or a mapping ``{k: length-k vector}`` with
+      one entry per requested k. A single vector cannot serve several k, so it
+      is refused up front.
     - dnoise/dlambda: accepted for signature compatibility only; they apply to
       the noise variants, which this function refuses
     - pam_n_init: number of k-medoids initializations per K (used to seed fuzzy runs)
@@ -650,6 +702,7 @@ def wcFuzzyRange(
     They remain fully available through `fcmdd` (2026-09-21 targeted audit, M-2).
 
     Example
+    >>> from weightedcluster import wcFuzzyRange
     >>> from weightedcluster._seqdist import sequences_distance
     >>> import numpy as np
     >>> X = np.array([[0,0,0,0],[0,0,0,1],[1,1,1,1],[1,1,1,0]], dtype=int)
@@ -682,6 +735,21 @@ def wcFuzzyRange(
         # materialising those unrepresentable ratios.
         w = w.copy()
     kvals_list = validate_kvals(kvals, max_k=N)
+    eta_by_k: Dict[int, Any] | None = None
+    if str(method).upper() == "PCMDD" and eta is not None:
+        # PCMdd needs one length-k scale vector per k (2026-11-22 audit, L22).
+        if isinstance(eta, Mapping):
+            eta_by_k = {}
+            for raw_key, value in eta.items():
+                eta_by_k[validate_integer_control(raw_key, name="eta key")] = value
+            missing = [int(k) for k in kvals_list if int(k) not in eta_by_k]
+            if missing:
+                raise ValueError(f"PCMdd eta mapping lacks an entry for k = {missing}")
+        elif len(kvals_list) > 1:
+            raise ValueError(
+                "wcFuzzyRange(method='PCMdd') needs one eta per k: pass a mapping "
+                "{k: length-k eta} when kvals has several values"
+            )
     pam_n_init_int = validate_integer_control(pam_n_init, name="pam_n_init")
     if pam_n_init_int < 1:
         raise ValueError("pam_n_init must be at least one")
@@ -757,7 +825,7 @@ def wcFuzzyRange(
             m=float(m),
             dnoise=dnoise,
             dlambda=dlambda,
-            eta=eta,
+            eta=eta if eta_by_k is None else eta_by_k[k_int],
             alpha=FUZZY_CONVERGENCE_TOL,
             max_iter=FUZZY_MAX_ITER,
         )
@@ -830,7 +898,11 @@ def _normalise_inverse_distances(distances: np.ndarray, exponent: float) -> np.n
         shifted_logs = log_distances - log_distances.min(axis=1, keepdims=True)
         with np.errstate(over="ignore", under="ignore"):
             scores = np.exp(-exponent * shifted_logs)
-        membership[positive_rows] = scores / scores.sum(axis=1, keepdims=True)
+        # Sum each row's scores in sorted order so the normaliser does not
+        # depend on the column order of the medoids. Two starts that reach the
+        # same medoids in a different order then get identical memberships, and
+        # R's exact Ward-versus-fanny tie stays a tie (2026-11-22 audit, L18).
+        membership[positive_rows] = scores / np.sort(scores, axis=1).sum(axis=1, keepdims=True)
     return membership
 
 
@@ -848,18 +920,6 @@ def _possibilistic_memberships(
         powered_log_ratio = exponent * log_ratio[positive]
         membership[positive] = np.exp(-np.logaddexp(0.0, powered_log_ratio))
     return membership
-
-
-def _stable_nonnegative_mean(values: np.ndarray) -> float:
-    """Return a mean without overflowing the reduction of finite values."""
-    with np.errstate(over="ignore", invalid="ignore"):
-        ordinary = float(np.mean(values))
-    if np.isfinite(ordinary):
-        return ordinary
-    scale = float(np.max(values))
-    if scale == 0.0:
-        return 0.0
-    return _stable_positive_product(scale, float(np.mean(values / scale)))
 
 
 def _binary_product_components(*values: float) -> tuple[float, int]:
@@ -1141,6 +1201,26 @@ def _stable_adaptive_noise_distance(
     )
 
 
+def _column_order_free_total(terms: np.ndarray) -> float:
+    """Sum an (N, K) array so that permuting its columns cannot change the result.
+
+    Each row is sorted and added left to right, explicitly, because NumPy's
+    ``sum(axis=1)`` rounds differently for a non-contiguous array such as
+    ``terms[:, perm]``; the row totals are then added in row order. Equal fuzzy
+    solutions with permuted medoid columns thus give equal functionals
+    (2026-11-22 integrated audit, L18) at the cost of a plain sum, where
+    ``math.fsum`` over all N x K terms was twelve times slower at N = 500,000
+    (independent review, R3-1). An overflowing total is ``inf``.
+    """
+    ordered = np.sort(terms, axis=1)
+    if ordered.shape[1] == 0:
+        return 0.0
+    row_totals = ordered[:, 0].copy()
+    for column in range(1, ordered.shape[1]):
+        row_totals += ordered[:, column]
+    return float(np.sum(row_totals))
+
+
 def _stable_fuzzy_functional(
     distances: np.ndarray,
     membership: np.ndarray,
@@ -1151,7 +1231,7 @@ def _stable_fuzzy_functional(
     with np.errstate(over="ignore", invalid="ignore"):
         powered_membership = membership**exponent
         ordinary_terms = distances * powered_membership * weights[:, None]
-        ordinary = float(ordinary_terms.sum())
+        ordinary = _column_order_free_total(ordinary_terms)
 
     positive = (distances > 0.0) & (membership > 0.0) & (weights[:, None] > 0.0)
     lost_positive_term = positive & ((ordinary_terms == 0.0) | ~np.isfinite(ordinary_terms))
@@ -1211,13 +1291,20 @@ def fcmdd(
         Fuzzy clustering variant: 'FCMdd', 'NCdd', 'HNCdd', or 'PCMdd'
     m : float, default=1.5
         Fuzziness exponent (must be > 1). HNCdd accepts any finite value and uses 1,
-        as R's ``wfcmdd`` does.
+        as R's ``wfcmdd`` does. R's internal ``wfcmdd`` defaults to ``m = 2``; it is
+        not exported, and its callers (``seqclararange``) pass ``m = 1.5``, the
+        default kept here.
     dnoise : float, optional
-        Fixed noise distance for NCdd/HNCdd methods
+        Fixed noise distance for NCdd/HNCdd methods. NCdd needs ``dnoise`` or
+        ``dlambda`` and stops otherwise, as R does; HNCdd needs ``dnoise``.
     dlambda : float, optional
-        Adaptive noise parameter for NCdd (updates dnoise each iteration)
+        Adaptive noise parameter for NCdd only (updates dnoise each iteration).
+        HNCdd ignores it, as R's ``wfcmdd`` does.
     eta : np.ndarray, optional
-        Length-K scale parameters for PCMdd method
+        Length-K scale parameters for PCMdd method. The PCMdd functional is the
+        full possibilistic objective, including the ``eta * (1 - u)**m`` term;
+        R's ``wfcmdd`` fails with "subscript out of bounds" when it evaluates
+        that objective (declared in docs/R_MIGRATION_GUIDE.md).
     alpha : float, default=1e-3
         Convergence tolerance threshold
     max_iter : int, default=100
@@ -1292,9 +1379,10 @@ def fcmdd(
             raise ValueError("dlambda must be a finite non-negative number")
     if method_up == "HNCDD" and dnoise is None:
         raise ValueError("HNCdd requires dnoise")
-    if use_noise and (dnoise is None and dlambda is None and method_up != "HNCDD"):
-        # fallback heuristic for NCdd: use mean distance
-        dnoise = _stable_nonnegative_mean(D)
+    if method_up == "NCDD" and dnoise is None and dlambda is None:
+        # R's wfcmdd stops here (wfcmdd.r:17-19). The former fallback to the mean
+        # distance invented a noise distance (2026-11-22 integrated audit, L21).
+        raise ValueError("Must provide a value for dnoise or dlambda")
     # Optionally append noise column to membership matrix for NCdd/HNCdd
     if use_noise:
         u = np.hstack([u, np.zeros((N, 1), dtype=float)])
@@ -1352,8 +1440,10 @@ def fcmdd(
             j_best = int(candidates[int(np.argmin(costs))])
             med[k] = j_best
             dist2med[:, k] = D[:, j_best]
-        # 1.b adaptive dnoise for NCdd with dlambda
-        if use_noise and dlambda is not None:
+        # 1.b adaptive dnoise for NCdd with dlambda. R applies dlambda to NCdd
+        # only (`!is.null(dlambda) & method=="NCdd"`, wfcmdd.r:81); HNCdd keeps
+        # its fixed dnoise (2026-11-22 integrated audit, M11).
+        if method_up == "NCDD" and dlambda is not None:
             dnoise = _stable_adaptive_noise_distance(
                 dist2med[:, :K],
                 w,
@@ -1387,6 +1477,13 @@ def fcmdd(
     # functional value
     # For FCMdd/NCdd: sum(dist2med * (u^m) * weights)
     func = _stable_fuzzy_functional(dist2med, u, m_value, w)
+    if method_up == "PCMDD":
+        # The possibilistic objective adds sum_k eta_k * sum_i w_i (1 - u_ik)^m,
+        # the term R's wfcmdd intends (its loop over 1:(kMov + 1) fails with
+        # "subscript out of bounds"); 2026-11-22 integrated audit, L16.
+        func += _stable_fuzzy_functional(
+            np.broadcast_to(np.asarray(eta, dtype=float), u.shape), 1.0 - u, m_value, w
+        )
     res = {
         "dnoise": (
             None

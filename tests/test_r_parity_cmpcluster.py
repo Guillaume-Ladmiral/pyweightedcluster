@@ -8,7 +8,7 @@ from scipy.spatial.distance import pdist, squareform
 
 from weightedcluster import wcCmpCluster
 
-from .r_parity_utils import canonical_partition, fail_parity
+from .r_parity_utils import canonical_partition, fail_parity, parity_values_match
 
 pytest_plugins = ["tests.r_parity_utils"]
 
@@ -22,9 +22,9 @@ def is_strict_parity_mode() -> bool:
 def _check_close(
     py_v: float, r_v: float, *, metric: str, atol: float = 1e-6, rtol: float = 1e-5
 ) -> None:
-    if np.isfinite(py_v) and np.isfinite(r_v) and np.isclose(py_v, r_v, atol=atol, rtol=rtol):
-        return
-    if (not np.isfinite(py_v)) and (not np.isfinite(r_v)):
+    # Exact non-finite semantics (2026-11-22 integrated audit, M28): any two
+    # non-finite values used to pass, so inf against -inf or NaN matched.
+    if parity_values_match(py_v, r_v, atol=atol, rtol=rtol):
         return
     fail_parity(
         f"Parity gap for {metric}: python={py_v:.12g}, r={r_v:.12g}, atol={atol}, rtol={rtol}"
@@ -97,7 +97,9 @@ def test_phase2_parity_wccmpcluster_methods(r_parity_session, method_py: str, me
 
     for metric in REFERENCE_STATS:
         if metric not in py_stats or metric not in r_names:
-            continue
+            # A statistic missing on either side is a failure, not a skip
+            # (2026-11-22 integrated audit, M28).
+            fail_parity(f"wcCmpCluster[{method_py}] statistic {metric} is missing")
         r_col = r_names.index(metric)
         py_vals = np.asarray(py_stats[metric], dtype=float).reshape(-1)
         for k in py_kvals.tolist():

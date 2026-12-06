@@ -192,6 +192,7 @@ def _normalize_seqnull_controls(
             trate=trate,
             begin=begin,
             time_varying=time_varying_value,
+            weighted=weighted_value,
         )
     return (
         model_l,
@@ -210,7 +211,14 @@ def _validate_seqnull_args(
     trate: str | np.ndarray,
     begin: str | np.ndarray,
     time_varying: Optional[bool],
+    weighted: bool = True,
 ) -> None:
+    # R passes ``weighted`` to the userpos model only: stateindep and Markov
+    # always weight, and the spell models never use case weights. Like other
+    # ignored options, weighted=False is refused for them (2026-11-22 audit,
+    # L30; declared in docs/R_MIGRATION_GUIDE.md).
+    if model != "userpos" and not weighted:
+        _reject_seqnull_arg(model, "weighted", "is ignored")
     spell_models = {"combined", "duration", "sequencing"}
     if model in spell_models:
         if not _is_default_trate_arg(trate):
@@ -989,7 +997,7 @@ def _normalize_seqnull_distance_config(
 
 
 def _seqnull_distance_matrix(
-    seqdata: np.ndarray,
+    seqdata: np.ndarray | STSList,
     *,
     seqdist_args: Mapping[str, object],
 ) -> np.ndarray:
@@ -997,7 +1005,7 @@ def _seqnull_distance_matrix(
     method = forwarded.pop("method")
     if "subm" in forwarded:
         _validate_observed_substitution_costs(
-            seqdata,
+            np.asarray(seqdata.data) if isinstance(seqdata, STSList) else seqdata,
             forwarded["subm"],
             method=str(method),
         )
@@ -1081,7 +1089,7 @@ def _recluster_seqnull_distance(
             if np.unique(np.asarray(labels)).size < 2:
                 continue
             cq = wcClusterQuality(D, labels)
-            out[int(k)] = {name: float(cq["stats"][name]) for name in _SEQNULLCQI_R_STATS}
+            out[int(k)] = {str(name): float(value) for name, value in cq["stats"].items()}
         return out
 
     from ._fastcluster_linkage import linkage_fastcluster
@@ -1097,15 +1105,18 @@ def _recluster_seqnull_distance(
             partitions_out[int(k)] = labels.copy()
         if np.unique(labels).size < 2:
             continue
+        # Every statistic the observed clustrange advertises keeps its null
+        # distribution, R's ten and the Python-only DB, XB, PBM and Dunn
+        # (2026-11-22 integrated audit, M19).
         cq = wcClusterQuality(D, labels)
-        out[int(k)] = {name: float(cq["stats"][name]) for name in _SEQNULLCQI_R_STATS}
+        out[int(k)] = {str(name): float(value) for name, value in cq["stats"].items()}
     return out
 
 
 def _run_seqnull_bootstrap_once(
     i_seed: int,
     *,
-    seqdata: np.ndarray,
+    seqdata: np.ndarray | STSList,
     kvals: List[int],
     model: str,
     seqnull_kwargs: Dict[str, object],
@@ -1124,6 +1135,8 @@ def _run_seqnull_bootstrap_once(
         Y,
         seqdist_args=seqdist_args,
     )
+    if isinstance(Y, STSList):
+        Y = np.asarray(Y.data).copy()
     partitions: Dict[int, np.ndarray] = {}
     out = _recluster_seqnull_distance(
         D_Y,
@@ -1201,7 +1214,7 @@ def _assemble_seqnull_boot_outputs(
 
 
 def seqnullcqi(
-    seqdata: np.ndarray,
+    seqdata: np.ndarray | STSList,
     clustrange: Dict,
     *,
     R: int,
@@ -1221,7 +1234,9 @@ def seqnullcqi(
 ) -> SeqNullCQIResult:
     """Parametric bootstrap validation of sequence typologies (recluster null data).
 
-    - seqdata: (N,T) sequences
+    - seqdata: a traminex ``STSList`` (as R requires a sequence object) or an
+      (N, T) array of integer state codes; other arrays are refused (use
+      ``traminex.seqdef``)
     - clustrange: {'kvals','clustering',...} baseline solutions
     - R: number of bootstraps
     - model: null model for seqnull
@@ -1236,9 +1251,17 @@ def seqnullcqi(
     Returns a dict with per-K null distributions of cluster-quality indices from reclustered null datasets.
     """
 
-    X = np.asarray(seqdata)
+    # R's seqnullcqi requires a sequence object; an STSList is used as such for
+    # the null model and every distance (2026-11-22 integrated audit, L28).
+    sequence_object = seqdata if isinstance(seqdata, STSList) else None
+    X = np.asarray(seqdata.data if sequence_object is not None else seqdata)
     if X.ndim != 2:
         raise ValueError("seqdata must be a 2D array (N, T)")
+    if sequence_object is None and not np.issubdtype(X.dtype, np.integer):
+        raise TypeError(
+            "seqdata must be a traminex STSList or an array of integer state codes; "
+            "build a sequence object with traminex.seqdef"
+        )
     N, T = X.shape
 
     if (
@@ -1324,7 +1347,7 @@ def seqnullcqi(
     _normalize_seqnull_distance_config(seqdist_config)
 
     _D_full, observed_stats_by_k, stat_keys = _compute_seqnull_observed_stats(
-        X,
+        X if sequence_object is None else sequence_object,
         clustering,
         kvals,
         seqdist_args=seqdist_config,
@@ -1358,7 +1381,7 @@ def seqnullcqi(
         seeds,
         lambda i_seed: _run_seqnull_bootstrap_once(
             i_seed,
-            seqdata=X,
+            seqdata=X if sequence_object is None else sequence_object,
             kvals=kvals,
             model=model_value,
             seqnull_kwargs=dict(validated_seqnull_kwargs),
@@ -1395,7 +1418,7 @@ def seqnullcqi(
     return SeqNullCQIResult(
         {
             "seqdata": seqdata_null,
-            "stats": {name: stats_matrices[name] for name in _SEQNULLCQI_R_STATS},
+            "stats": {name: stats_matrices[name] for name in stat_keys},
             "clustrange": clustrange_out,
             "R": int(len(results)),
             "kmedoid": kmedoid_value,

@@ -42,6 +42,12 @@ def validate_parallel_controls(
     return resolve_n_jobs(n_jobs, n_tasks=n_tasks)
 
 
+def runs_in_parallel(parallel: bool, n_jobs: int | None, *, n_tasks: int) -> bool:
+    """Return whether ``run_task_batch`` will use an executor for these controls."""
+    max_workers = validate_parallel_controls(parallel, n_jobs, n_tasks=n_tasks)
+    return bool(parallel and max_workers > 1 and n_tasks > 1)
+
+
 def _wrap_progress(
     iterable: Iterable[T],
     *,
@@ -90,7 +96,7 @@ def run_task_batch(
     if not items:
         return []
 
-    use_parallel = parallel and max_workers > 1 and len(items) > 1
+    use_parallel = runs_in_parallel(parallel, n_jobs, n_tasks=len(items))
 
     if not use_parallel:
         if initializer is not None:
@@ -115,11 +121,18 @@ def run_task_batch(
     with executor_cls(**executor_kwargs) as executor:
         futures = {executor.submit(worker, item): idx for idx, item in enumerate(items)}
         ordered: list[Optional[R]] = [None] * len(items)
-        for future in _wrap_progress(
-            as_completed(futures),
-            enabled=progressbar,
-            total=len(items),
-            desc=desc,
-        ):
-            ordered[futures[future]] = future.result()
+        try:
+            for future in _wrap_progress(
+                as_completed(futures),
+                enabled=progressbar,
+                total=len(items),
+                desc=desc,
+            ):
+                ordered[futures[future]] = future.result()
+        except BaseException:
+            # Cancel every task that has not started once one fails, as R's
+            # foreach stops (2026-11-22 integrated audit, L31); the executor
+            # still waits for the tasks already running.
+            executor.shutdown(wait=True, cancel_futures=True)
+            raise
     return [cast(R, result) for result in ordered]

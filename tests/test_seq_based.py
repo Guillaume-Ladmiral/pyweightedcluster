@@ -69,6 +69,12 @@ def test_internal_indices_and_selection():
         m=1.6,
         criteria=("ams",),
         export_membership=True,
+        # Each draw holds at least max(kvals) distinct cases: R stops when a draw
+        # has fewer (2026-11-22 integrated audit, M10), which these seeded
+        # random draws on four to six sequences sometimes did.
+        replay_samples=np.array(
+            [[0, 1, 2, 3], [0, 1, 2, 2], [1, 2, 3, 3], [0, 1, 3, 3], [0, 2, 3, 1]]
+        ),
         random_state=7,
     )
     # Ensure best selected K is among provided

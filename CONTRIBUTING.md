@@ -27,8 +27,8 @@ then install and verify this project from the repository root:
 PY=.venv/bin/python
 $PY -m pip install --no-deps --no-build-isolation -e ../PROJECT_TRAMINEX
 $PY -m pip install --no-build-isolation -e ".[dev,numba]"
-$PY -m pytest -q
-WC_PARITY_STRICT=1 $PY -m pytest -q
+LC_ALL=C.UTF-8 LANG=C.UTF-8 $PY -m pytest -q
+LC_ALL=C.UTF-8 LANG=C.UTF-8 WC_PARITY_STRICT=1 WEIGHTEDCLUSTER_TRAMINEX_STRICT=1 $PY -m pytest -q
 $PY -m ruff check .
 $PY -m black --check .
 $PY -m build

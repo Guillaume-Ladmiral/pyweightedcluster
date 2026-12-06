@@ -1,12 +1,13 @@
 {
   "algorithm": "sha256(sorted(relative-posix-path + NUL + bytes + NUL))",
   "distribution": "traminex",
-  "distribution_version": "0.2.3",
-  "python_file_count": 83,
+  "distribution_version": "0.3.0",
+  "python_file_count": 85,
   "python_files": [
     "__init__.py",
     "_categorical_order.py",
     "_deprecated.py",
+    "_readonly.py",
     "_rformat.py",
     "_rlinpack.py",
     "_rsum.py",
@@ -31,6 +32,7 @@
     "distances/_batched.py",
     "distances/_normalization.py",
     "distances/_omstran.py",
+    "distances/_rectangular.py",
     "distances/_spells.py",
     "distances/_validation.py",
     "distances/costs.py",
@@ -89,6 +91,6 @@
     "visualization/utils.py"
   ],
   "schema_version": 1,
-  "source_revision": "2cbb3472736d0ccce32a291241983a12b8921122",
-  "source_tree_sha256": "4a0a7a647903bc6d61bedc824ec35b2e1c4fb74a67e04c5fdd7f9085d2f3d99b"
+  "source_revision": "d391c3e4a149916c0c15bf6601d6f760af6286a8",
+  "source_tree_sha256": "ffc8acf80593c5ac095d1109a508d01ee5cc2c8cd01a509c9444b60173bb2e80"
 }

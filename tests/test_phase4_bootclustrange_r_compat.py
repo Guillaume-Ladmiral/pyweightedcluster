@@ -204,7 +204,9 @@ def test_bootstrap_worker_reports_invalid_replay_without_unbound_local_error():
         "replay_samples": np.array([[0]], dtype=int),
     }
 
-    with pytest.raises(RuntimeError, match="after 1 attempt"):
+    # The replay path makes one draw; the message says "draw" since the
+    # 2026-11-22 integrated audit (M17), which removed the old attempt cap.
+    with pytest.raises(RuntimeError, match="after 1 draw"):
         bootstrap_worker_once(
             0,
             context,
@@ -225,13 +227,17 @@ def test_bootstrap_worker_reports_invalid_replay_without_unbound_local_error():
 def test_bootclustrange_clears_local_worker_context_when_runner_raises(monkeypatch):
     import weightedcluster.boot as bootmod
 
+    # Since the 2026-11-22 integrated audit (M14) the serial path binds its own
+    # context and never sets the module-global one in the caller's process
+    # (setting and clearing it there let overlapping calls exchange results).
+    runner_kwargs: dict[str, object] = {}
     initialized_context = None
 
-    def failing_runner(_worker, _tasks, *, initializer, initargs, **_kwargs):
+    def failing_runner(_worker, _tasks, **kwargs):
         nonlocal initialized_context
-        initializer(*initargs)
-        initialized_context = initargs[0]
-        assert boot_runtime._BOOTSTRAP_WORKER_CONTEXT is initialized_context
+        runner_kwargs.update(kwargs)
+        initialized_context = getattr(_worker, "keywords", {}).get("context")
+        assert boot_runtime._BOOTSTRAP_WORKER_CONTEXT is None
         raise RuntimeError("runner failed after initialization")
 
     boot_runtime.clear_bootstrap_worker_context()
@@ -255,6 +261,7 @@ def test_bootclustrange_clears_local_worker_context_when_runner_raises(monkeypat
         boot_runtime.clear_bootstrap_worker_context()
 
     assert initialized_context is not None
+    assert "initializer" not in runner_kwargs
     assert context_after_failure is None
 
 

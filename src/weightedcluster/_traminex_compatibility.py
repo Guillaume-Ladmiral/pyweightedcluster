@@ -1,18 +1,27 @@
-"""Fail-closed verification of the delegated traminex source commitment.
+"""Verification of the delegated traminex source commitment.
 
 This module is deliberately standard-library-only and must not import
 ``traminex``.  Package initialization calls the verifier before importing any
 weightedcluster module that binds delegated traminex symbols.
+
+A direct call refuses any difference from the reviewed commitment. The
+import-time call refuses a different traminex revision only in strict mode
+(``WEIGHTEDCLUSTER_TRAMINEX_STRICT=1``); otherwise it warns and the installed
+traminex is used, because the family takes the latest traminex as its reference
+(owner decision of 2026-12-06). A broken or unsafe installation is refused in
+every mode.
 """
 
 from __future__ import annotations
 
 import hashlib
+import importlib.machinery
 import importlib.util
 import json
 import os
 import stat
 import unicodedata
+import warnings
 from dataclasses import dataclass
 from importlib import metadata
 from importlib.metadata import PackageNotFoundError
@@ -23,10 +32,29 @@ _COMMITMENT_ALGORITHM = "sha256(sorted(relative-posix-path + NUL + bytes + NUL))
 _COMMITMENT_PATH = Path(__file__).with_name("_traminex_compatibility.json")
 _EXCLUDED_DIRECTORY_SUFFIXES = (".dist-info", ".egg-info")
 _VERIFIED = False
+TRAMINEX_STRICT_ENV = "WEIGHTEDCLUSTER_TRAMINEX_STRICT"
+_STRICT_VALUES = frozenset({"1", "true", "yes", "on"})
 
 
 class TraminexCompatibilityError(ImportError):
     """Raised when installed traminex does not match the reviewed commitment."""
+
+
+class TraminexRevisionMismatch(TraminexCompatibilityError):
+    """The installed traminex is intact but differs from the reviewed revision.
+
+    Raised for a different distribution version, a different set of Python
+    sources or a different source digest; every other failure is a broken or
+    unsafe installation.
+    """
+
+
+class TraminexCompatibilityWarning(UserWarning):
+    """Issued at import when traminex differs from the reviewed revision outside strict mode."""
+
+
+def _strict_from_environment() -> bool:
+    return os.environ.get(TRAMINEX_STRICT_ENV, "").strip().lower() in _STRICT_VALUES
 
 
 @dataclass(frozen=True)
@@ -268,8 +296,42 @@ def _python_source_inventory(
                 relative = entry_path.relative_to(root).as_posix()
                 paths[relative] = entry_path
                 identities[relative] = _file_identity(entry.stat(follow_symlinks=False))
+            elif entry.is_file(follow_symlinks=False) and entry.name.endswith(
+                _UNCOMMITTED_IMPORTABLE_SUFFIXES
+            ):
+                if entry_path.parent == root and entry.name in _PROVIDER_NATIVE_EXTENSION_NAMES:
+                    # traminex's own optional accelerator, accepted unhashed.
+                    continue
+                # A sourceless .pyc or a native extension outside __pycache__
+                # can be imported but is not covered by the commitment, which
+                # hashes Python sources only (2026-11-22 integrated audit, L44).
+                raise TraminexCompatibilityError(
+                    "traminex package contains importable code the commitment does not "
+                    f"cover: {entry_path.relative_to(root).as_posix()}"
+                )
     inventory = tuple(sorted(paths))
     return inventory, paths, identities
+
+
+# Every importable suffix except the committed ".py" sources: bytecode
+# (".pyc") and native extensions. ``py.typed`` and data files are not
+# importable and stay outside the check.
+_UNCOMMITTED_IMPORTABLE_SUFFIXES = tuple(
+    sorted({suffix for suffix in importlib.machinery.all_suffixes() if suffix != ".py"})
+)
+
+# The one native extension traminex itself builds: its CMakeLists installs the
+# optional pybind11 module ``traminex._pb_kernels`` into the package root, and
+# both its opt-in compiled wheel and its native development builds carry it. A
+# platform build cannot be pinned by content, so, as compiled files were before
+# the L44 repair, it is accepted unhashed -- but only under this exact module
+# name and only at the package root. Any other extension module, an extension
+# in a subpackage, or a sourceless .pyc is still refused (verification of the
+# L44 repair, 2026-11-23: the repair refused the published compiled
+# traminex-0.2.3 wheel).
+_PROVIDER_NATIVE_EXTENSION_NAMES = frozenset(
+    "_pb_kernels" + suffix for suffix in importlib.machinery.EXTENSION_SUFFIXES
+)
 
 
 def _path_identity(path: Path, relative: str) -> tuple[int, int, int, int, int, int]:
@@ -296,9 +358,7 @@ def _verify_package_tree(
             details.append(f"missing Python source: {', '.join(missing)}")
         if extra:
             details.append(f"extra Python source: {', '.join(extra)}")
-        raise TraminexCompatibilityError(
-            "traminex source inventory mismatch; " + "; ".join(details)
-        )
+        raise TraminexRevisionMismatch("traminex source inventory mismatch; " + "; ".join(details))
 
     digest = hashlib.sha256()
     for relative in actual_files:
@@ -350,22 +410,35 @@ def _verify_package_tree(
     _verify_package_root(package_root)
     actual_digest = digest.hexdigest()
     if actual_digest != expected_digest:
-        raise TraminexCompatibilityError(
+        raise TraminexRevisionMismatch(
             "traminex changed-source digest mismatch: "
             f"expected {expected_digest}, found {actual_digest}"
         )
 
 
-def verify_traminex_compatibility() -> None:
+def verify_traminex_compatibility(*, strict: bool | None = True) -> None:
     """Verify the installed provider against the reviewed source commitment.
 
-    Only a successful result is cached. Every failure remains retryable after
-    the environment is repaired within the same process.
+    With ``strict=True``, the default of a direct call, any difference raises
+    :class:`TraminexCompatibilityError`. With ``strict=None``, the package's
+    import-time call, a different traminex revision (version, Python sources or
+    digest; :class:`TraminexRevisionMismatch`) raises only when the environment
+    variable ``WEIGHTEDCLUSTER_TRAMINEX_STRICT`` is ``1``, ``true``, ``yes`` or
+    ``on``; otherwise it issues :class:`TraminexCompatibilityWarning` and returns.
+    ``strict=False`` always warns for a different revision. A broken or unsafe
+    installation (absent distribution or package, symbolic links, unreadable or
+    changing files, importable code the commitment does not cover, a malformed
+    commitment) raises in every mode.
+
+    Only a successful result is cached. Every failure, and a warned difference,
+    is checked again on the next call.
     """
 
     global _VERIFIED
     if _VERIFIED:
         return
+    if strict is None:
+        strict = _strict_from_environment()
 
     commitment = _read_commitment()
     distribution_name, expected_version, expected_files, expected_digest = _validated_commitment(
@@ -375,14 +448,32 @@ def verify_traminex_compatibility() -> None:
         actual_version = _distribution_version(distribution_name)
     except PackageNotFoundError as exc:
         raise TraminexCompatibilityError("the traminex distribution is absent") from exc
+    differences: list[str] = []
     if actual_version != expected_version:
-        raise TraminexCompatibilityError(
+        version_mismatch = TraminexRevisionMismatch(
             "traminex distribution version mismatch: "
             f"expected {expected_version}, found {actual_version}"
         )
+        if strict:
+            raise version_mismatch
+        differences.append(str(version_mismatch))
 
     package_root = _package_root_from_spec(_find_package_spec(distribution_name))
-    _verify_package_tree(package_root, expected_files, expected_digest)
+    try:
+        _verify_package_tree(package_root, expected_files, expected_digest)
+    except TraminexRevisionMismatch as exc:
+        if strict:
+            raise
+        differences.append(str(exc))
+    if differences:
+        warnings.warn(
+            "; ".join(differences) + ". weightedcluster continues with the installed traminex; "
+            f"set {TRAMINEX_STRICT_ENV}=1 to refuse a traminex that differs from the reviewed "
+            "commitment.",
+            TraminexCompatibilityWarning,
+            stacklevel=2,
+        )
+        return
     _VERIFIED = True
 
 

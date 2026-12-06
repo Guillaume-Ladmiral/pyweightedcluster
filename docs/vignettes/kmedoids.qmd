@@ -43,6 +43,8 @@ Per-cluster silhouette summaries are split into:
 - `res["ASW"]`: unweighted per-cluster silhouette means
 - `res["ASWw"]`: weighted per-cluster silhouette means
 
+(R returns these as the two columns of one `$ASW` matrix, with `$ASWw` `NULL`.)
+
 # Range of K
 
 ```{python}

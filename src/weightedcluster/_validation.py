@@ -11,7 +11,7 @@ the 2026-08-24 remediation (2026-09-02 audit, finding WC-090207).
 from __future__ import annotations
 
 import warnings
-from numbers import Real
+from numbers import Integral, Real
 from typing import Optional, Sequence
 
 import numpy as np
@@ -260,14 +260,34 @@ def validate_kvals(kvals: Sequence[int], max_k: Optional[int] = None) -> list[in
     return k_list
 
 
+_FLOAT_EXACT_INTEGER_LIMIT = 2**53
+
+
 def validate_integer_control(value: object, *, name: str) -> int:
-    """Return a finite, losslessly integral numeric public control value."""
+    """Return a finite, losslessly integral numeric public control value.
+
+    Integers of any size are exact and returned as they are; converting a
+    large one to float used to raise ``OverflowError``. A float is accepted
+    only when it is integral and at most 2**53 in magnitude, the range in
+    which a float represents each integer exactly; ``1e300`` was accepted as
+    an integer (2026-11-22 integrated audit, L42).
+    """
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
         raise ValueError(f"{name} must be an integer")
-    numeric = float(value)
+    if isinstance(value, Integral):
+        return int(value)
+    try:
+        numeric = float(value)
+    except (OverflowError, ValueError) as exc:
+        raise ValueError(f"{name} must be an integer") from exc
     if not np.isfinite(numeric) or numeric != np.floor(numeric):
         raise ValueError(f"{name} must be an integer")
-    return int(value)
+    if abs(numeric) > _FLOAT_EXACT_INTEGER_LIMIT:
+        raise ValueError(
+            f"{name} must be an integer; a float above 2**53 in magnitude does not "
+            "represent one exactly (pass an int)"
+        )
+    return int(numeric)
 
 
 def validate_linkage_matrix(

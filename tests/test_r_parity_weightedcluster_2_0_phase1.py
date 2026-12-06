@@ -1222,3 +1222,133 @@ def test_fuzzyseqplot_signature_matches_weightedcluster_2_0():
     assert signature.parameters["members_weighted"].default is True
     assert signature.parameters["memb_exp"].default == 1
     assert signature.parameters["plot_kwargs"].kind is inspect.Parameter.VAR_KEYWORD
+
+
+@pytest.mark.parametrize("ordered", [False, True])
+def test_observed_factor_codes_duplicate_columns_and_weight_snapshot(r_parity_session, ordered):
+    rows = [(2, "x"), (10, "y"), (2, "x"), (None, "x")]
+    levels = list(range(1, 11))
+    frame = pd.DataFrame(rows)
+    frame[0] = pd.Categorical(frame[0], categories=levels, ordered=ordered)
+    weights = np.arange(8.0)[::2]
+    oracle = r_parity_session.wc_aggregate_cases_contract(
+        rows, weights=weights, categories={0: levels}
+    )
+    named = wcAggregateCases(frame, weights)
+    frame.columns = ["day", "day"]
+    result = wcAggregateCases(frame, weights)
+    weights[:] = 100
+    for field in result:
+        key = field + "_1b" if field.endswith("Index") else field
+        expected = oracle[key] - int(field.endswith("Index"))
+        np.testing.assert_array_equal(result[field], expected)
+        np.testing.assert_array_equal(named[field], expected)
+
+
+def test_group_weight_sums_match_exact_and_live_r(r_parity_session, monkeypatch):
+    from fractions import Fraction
+    from itertools import permutations
+
+    for values in ([2**53, 1, 1], [1e16, 1, -1e16], [1e308, 1e308, -1e308]):
+        expected = float(sum(map(Fraction, values)))
+        for order in set(permutations(values)):
+            weights = [*order, 0.25]
+            rows = [1, 1, 1, 2]
+            ref = r_parity_session.wc_aggregate_cases_contract(
+                rows, weights=weights, input_kind="default"
+            )
+            result = wcAggregateCases(rows, weights)
+            np.testing.assert_array_equal(result.aggWeights, [expected, 0.25])
+            for field in result:
+                key = field + "_1b" if field.endswith("Index") else field
+                np.testing.assert_array_equal(
+                    result[field], ref[key] - int(field.endswith("Index"))
+                )
+    # Exercise the portable accumulator even on x86 with an extended long double.
+    from types import SimpleNamespace
+
+    for weights in (
+        [1e308, 1e308, -np.inf],
+        [-1e308, -1e308, np.inf],
+        [1e308, 1e308, -1e308],
+        [1e308, 1e308],
+        [-0.0],
+        [-0.0, -0.0],
+    ):
+        rows = [1] * len(weights)
+        ref = r_parity_session.wc_aggregate_cases_contract(
+            rows, weights=weights, input_kind="default"
+        )["aggWeights"]
+        native = wcAggregateCases(rows, weights).aggWeights
+        with monkeypatch.context() as patch:
+            patch.setattr(np, "finfo", lambda _: SimpleNamespace(nmant=52, maxexp=1024))
+            portable = wcAggregateCases(rows, weights).aggWeights
+        for actual in (native, portable):
+            np.testing.assert_array_equal(actual, ref)
+            np.testing.assert_array_equal(np.signbit(actual), np.signbit(ref))
+    with pytest.raises(TypeError, match="real"):
+        wcAggregateCases([1, 1], [1 + 2j, 3 - 2j])
+
+
+@pytest.mark.parametrize("ordered", [True, False])
+@pytest.mark.parametrize("single", [True, False])
+def test_seqclustname_preserves_factor_order_in_both_wrappers(r_parity_session, ordered, single):
+    rows = [list(row) for row in ("aa", "ab", "ba", "bb")]
+    matrix = np.abs(np.subtract.outer(np.arange(4), np.arange(4)))
+    groups = ["b", "b", "b", "b"] if single else ["b", "b", "a", "a"]
+    levels = ["b", "unused", "a"]
+    reference = r_parity_session.seqclustname_contract(
+        rows, groups, matrix, group_levels=levels, ordered=ordered
+    )
+    cats = pd.Categorical(groups, categories=levels, ordered=ordered)
+    for wrapper in (cats, pd.Series(cats)):
+        actual = seqclustname(rows, wrapper, matrix)
+        assert actual.ordered == ("ordered" in reference["class"])
+        assert list(actual.categories) == reference["levels"]
+        assert _categorical_values(actual) == reference["values"]
+        np.testing.assert_array_equal(actual.codes, reference["codes"])
+
+
+def test_attached_aggregate_weight_snapshot():
+    from traminex import seqdef
+
+    seq = seqdef([["A", "A"], ["B", "B"], ["A", "A"]], weights=[1.0, 2.0, 3.0])
+    out = wcAggregateCases(seq)
+    # Since traminex 15591634 (re-pinned 2026-12-06), STSList weights are read-only and an
+    # edit in place raises; the object's weights change only by a validated replacement.
+    # The aggregate must keep the weights it was built from in either case.
+    with pytest.raises(ValueError, match="read-only"):
+        seq.weights[0] = 9
+    seq.weights = [9.0, 2.0, 3.0]
+    np.testing.assert_array_equal(seq.weights, [9, 2, 3])
+    np.testing.assert_array_equal(out.disaggWeights, [1, 2, 3])
+    np.testing.assert_array_equal(out.aggWeights, [4, 2])
+    np.testing.assert_array_equal(out.aggIndex, [0, 1])
+    np.testing.assert_array_equal(out.disaggIndex, [0, 1, 0])
+
+
+@pytest.mark.parametrize("categorical", [False, True])
+def test_public_split_info_preserves_partition_rules_and_statistics(categorical):
+    from weightedcluster import wcPropertyClustering
+
+    x = np.array([0, 0.1, 0.2, 9, 9.1, 9.2, 20, 20.1])
+    prop = ["a"] * 3 + ["b"] * 3 + ["c"] * 2 if categorical else x
+    tree = wcPropertyClustering(
+        np.abs(np.subtract.outer(x, x)),
+        pd.DataFrame({"time": prop}),
+        R=1,
+        pval=1,
+        min_size=1,
+        max_depth=2,
+        random_state=28,
+    )
+    split = tree["root"]["split"]
+    assert set(split["info"]) == {"lpop", "rpop", "lvar", "rvar", "SCres", "R2"}
+    assert split["threshold"] == (None if categorical else 0.2)
+    assert split["gain"] == pytest.approx(0.599750592343185)
+    np.testing.assert_array_equal(tree["fitted"], [2] * 3 + [3] * 5)
+    labels = ["time [a]", "time [b, c]"] if categorical else ["time <= 0.2", "time > 0.2"]
+    assert list(dtlabels(tree).values()) == labels
+    np.testing.assert_array_equal(dtcut(tree, 2), [labels[0]] * 3 + [labels[1]] * 5)
+    pruned = dtprune(tree, 2)
+    np.testing.assert_array_equal(dtcut(pruned, 2), dtcut(tree, 2))

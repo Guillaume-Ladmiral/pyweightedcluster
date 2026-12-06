@@ -464,7 +464,11 @@ def test_weighted_alignment_is_label_invariant_and_differs_from_unweighted_sensi
     assert aligned.weighted_assignment == (1, 0)
     assert aligned.unweighted_assignment == (0, 1)
     assert aligned.weighted_mapping == ((5, "right"), (6, "left"))
-    assert aligned.weighted_vs_unweighted_different is True
+    assert aligned.weighted_mapping != aligned.unweighted_mapping
+    # The unweighted mapping is an exact tie broken arbitrarily, so the difference
+    # is not counted as a weighting difference (2026-11-22 integrated audit, L50;
+    # this assertion formerly required True for exactly that tie).
+    assert aligned.weighted_vs_unweighted_different is False
     assert aligned.weighted_ambiguous is False
     assert aligned.unweighted_ambiguous is True
     assert aligned.weighted_runner_up_margin > 0.0
@@ -689,7 +693,12 @@ def test_near_degenerate_partition_posterior_is_surfaced_as_a_warning():
     text = summary.warnings[0]
     assert "0.975" in text
     assert "0.95" in text
-    assert "negligible" in text
+    # The warning formerly claimed the between-component term was negligible;
+    # mass alone does not bound that variance (law of total variance), so it now
+    # states the mass and points to the per-target decomposition (2026-11-22
+    # integrated audit, M24).
+    assert "negligible" not in text
+    assert "does not bound" in text
 
 
 def test_a_genuinely_uncertain_partition_posterior_warns_about_neither():

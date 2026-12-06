@@ -6,6 +6,12 @@ import numpy as np
 
 _BOOTSTRAP_WORKER_CONTEXT: Optional[Dict[str, object]] = None
 
+# R keeps drawing until every cluster is present (bootclustrange.R:72-82).
+# Larger joint feasibility problems are not exhaustively checked. This bound
+# also protects rare feasible draws
+# (2026-11-22 integrated audit, M17).
+MAX_DRAWS_PER_REPLICATE = 100_000
+
 
 def init_bootstrap_worker_context(context: Dict[str, object]) -> None:
     """Initialize shared bootstrap worker context."""
@@ -65,8 +71,10 @@ def sample_has_all_clusters(
         labels = clustering.get(f"cluster{k}")
         if labels is None:
             continue
-        got = np.unique(np.asarray(labels, dtype=int)[idx])
-        exp = expected_unique.get(int(k), np.unique(np.asarray(labels, dtype=int)))
+        # Labels keep their identity: string and fractional labels are
+        # clusters as in R, not integers (2026-11-22 integrated audit, M15).
+        got = np.unique(np.asarray(labels)[idx])
+        exp = expected_unique.get(int(k), np.unique(np.asarray(labels)))
         if got.size < exp.size:
             return False
     return True
@@ -125,7 +133,7 @@ def bootstrap_worker_once(
     clustering = dict(context["clustering"])
     expected_unique = dict(context["expected_unique"])
     replay_samples = context.get("replay_samples")
-    max_attempts = 1 if replay_samples is not None else max(10, 5 * max(1, len(kvals)))
+    max_attempts = 1 if replay_samples is not None else int(MAX_DRAWS_PER_REPLICATE)
 
     if replay_samples is not None:
         idx = np.asarray(replay_samples, dtype=int)[int(iter_idx)].reshape(-1).copy()
@@ -161,7 +169,7 @@ def bootstrap_worker_once(
                 sample_ok = True
                 break
     if not sample_ok:
-        attempt_label = "attempt" if max_attempts == 1 else "attempts"
+        attempt_label = "draw" if max_attempts == 1 else "draws"
         raise RuntimeError(
             "Unable to draw a bootstrap subsample containing all clusters "
             f"after {max_attempts} {attempt_label} "
@@ -169,9 +177,11 @@ def bootstrap_worker_once(
         )
 
     Xs = X[idx]
+    void_code = context.get("void_code")
     Dsub = sequence_distance_fn(
         Xs,
         seqdist_args=seqdist_args,
+        **({} if void_code is None else {"void": int(void_code)}),
     )
     subset_clustering = {
         f"cluster{int(k)}": np.asarray(clustering[f"cluster{int(k)}"])[idx] for k in kvals

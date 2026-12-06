@@ -7,6 +7,7 @@ from typing import Any, Optional
 import numpy as np
 import pandas as pd
 
+from ._utils import r_format_numeric_column, r_print_table, r_round
 from ._validation import (
     coerce_public_distance_matrix,
     cut_linkage_by_merge_count,
@@ -367,4 +368,17 @@ def print_clustrange(
     else:
         table = object["stats"]
     frame = pd.DataFrame(table, index=getattr(table, "row_names", None))
-    return frame.round(validate_integer_control(digits, name="digits")).to_string()
+    digits_value = validate_integer_control(digits, name="digits")
+    # R: print(round(x$stats, digits)) -- R 4 rounding, then print.data.frame's
+    # per-column formatting and Inf/NaN spelling (2026-11-22 integrated audit,
+    # L12; pandas rounding gave 10.42 for 10.425 and printed inf/nan).
+    columns = [
+        (
+            str(name),
+            r_format_numeric_column(
+                [r_round(value, digits_value) for value in frame[name].to_numpy(dtype=float)]
+            ),
+        )
+        for name in frame.columns
+    ]
+    return r_print_table([str(value) for value in frame.index], columns)

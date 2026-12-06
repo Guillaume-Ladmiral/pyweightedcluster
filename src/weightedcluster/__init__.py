@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 # The compatibility call must execute between its own stdlib-only import and
-# every package import that can bind traminex symbols.
+# every package import that can bind traminex symbols. strict=None refuses a
+# traminex that differs from the reviewed commitment only when
+# WEIGHTEDCLUSTER_TRAMINEX_STRICT=1; otherwise it warns and continues.
 # ruff: noqa: E402,I001
 
 import importlib
@@ -10,7 +12,7 @@ from importlib.metadata import version as _dist_version
 
 from ._traminex_compatibility import verify_traminex_compatibility as _verify_traminex_compatibility
 
-_verify_traminex_compatibility()
+_verify_traminex_compatibility(strict=None)
 del _verify_traminex_compatibility
 
 from ._backend_contract import build_capability_info

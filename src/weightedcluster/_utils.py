@@ -5,6 +5,9 @@ This module provides reusable functions to avoid code duplication across the pac
 
 from __future__ import annotations
 
+import copy
+import math
+from collections.abc import Sequence
 from typing import Optional
 
 import numpy as np
@@ -193,3 +196,183 @@ def generate_random_seed(base_seed: Optional[int], offset: int = 0, *path: int) 
     sequence = np.random.SeedSequence([root, *components])
     # Several compiled/R-facing consumers require a signed 32-bit seed.
     return int(sequence.generate_state(1, dtype=np.uint32)[0] & np.uint32(0x7FFFFFFF))
+
+
+class IndependentCopy:
+    """``copy()`` returns an independent result of the same class.
+
+    ``dict.copy`` returned a plain ``dict`` (dropping ``r_class``,
+    ``row_names`` and ``column_names``) or shared the column lists and the
+    ``additions`` mapping with the original, so editing the copy edited the
+    original (2026-11-22 integrated audit, L41).
+    """
+
+    def copy(self):  # type: ignore[override]
+        return copy.deepcopy(self)
+
+
+_R_MAX_DIGITS = 308
+_R_DBL_DIG = 15
+_R_LOG10_2 = 0.301029995663981195213738894724
+
+
+def _r_pow_di(base: float, exponent: int) -> float:
+    """R's ``R_pow_di``: an integer power by repeated squaring, then a reciprocal."""
+    result = 1.0
+    negative = exponent < 0
+    remaining = -exponent if negative else exponent
+    while remaining:
+        if remaining & 1:
+            result *= base
+        remaining >>= 1
+        if remaining:
+            base *= base
+    return 1.0 / result if negative else result
+
+
+def r_round(value: float, digits: int) -> float:
+    """R 4.x ``round(x, digits)`` for one finite or non-finite value.
+
+    This ports R 4's ``fround`` (src/nmath/fround.c): the two neighbouring
+    decimals ``floor(x * 10^d) / 10^d`` and ``ceil(x * 10^d) / 10^d`` are
+    compared by their distances to ``x``, each computed in double precision,
+    and an exact tie goes to the even last digit. It is neither NumPy's
+    scale-and-rint (10.425 gives 10.42 there, 10.43 in R; 2026-11-22
+    integrated audit, L12) nor Python's ``round`` on the exact binary value
+    (2032.45 gives 2032.5 there, 2032.4 in R; review finding R2-2). Checked
+    equal to live R 4.6.2 on 80,000 values, half of them decimal ties.
+    """
+    numeric = float(value)
+    places = int(digits)
+    if not math.isfinite(numeric) or places > _R_MAX_DIGITS + _R_DBL_DIG or numeric == 0.0:
+        return numeric
+    if places < -_R_MAX_DIGITS:
+        return 0.0
+    if places == 0:
+        return float(round(numeric))
+    sign = -1.0 if numeric < 0.0 else 1.0
+    x = abs(numeric)
+    if _R_LOG10_2 * (0.5 + (math.frexp(x)[1] - 1)) + places > _R_DBL_DIG:
+        return numeric
+    if places <= _R_MAX_DIGITS:
+        pow10 = _r_pow_di(10.0, places)
+        x10 = pow10 * x
+        i10 = math.floor(x10)
+        lower = i10 / pow10
+        upper = math.ceil(x10) / pow10
+    else:
+        extra = _r_pow_di(10.0, places - _R_MAX_DIGITS)
+        pow10 = _r_pow_di(10.0, _R_MAX_DIGITS)
+        x10 = (x * pow10) * extra
+        i10 = math.floor(x10)
+        lower = i10 / pow10 / extra
+        upper = math.ceil(x10) / pow10 / extra
+    up_distance = upper - x
+    down_distance = x - lower
+    choose_upper = up_distance < down_distance or (up_distance == down_distance and i10 % 2 == 1)
+    return sign * (upper if choose_upper else lower)
+
+
+def _r_nonfinite_text(value: float) -> str | None:
+    if value is None or (isinstance(value, float) and math.isnan(value)):
+        return "NaN" if value is not None else "NA"
+    if math.isinf(value):
+        return "Inf" if value > 0 else "-Inf"
+    return None
+
+
+def r_as_character(value: float) -> str:
+    """R 4.x ``as.character`` of one double: up to 15 significant digits.
+
+    Fixed or scientific notation is chosen by width as R's ``format`` does,
+    so ``1e5`` gives ``"1e+05"`` and ``12345.68`` stays fixed (2026-11-22
+    integrated audit, L26 and L32).
+    """
+    numeric = float(value)
+    text = _r_nonfinite_text(numeric)
+    if text is not None:
+        return text
+    if numeric == 0.0:
+        return "0"
+    return r_format_numeric_column([numeric], digits=15)[0].strip()
+
+
+def r_format_numeric_column(values: Sequence[float], digits: int = 7) -> list[str]:
+    """Format one numeric column as R's ``formatReal`` does for ``print``.
+
+    Each finite value needs a number of significant digits (at most
+    ``digits``); the column then uses the largest number of decimals any value
+    needs in fixed notation, or R's scientific form when that is narrower.
+    The fixed width is the widest value counting its own sign (R's ``mxsl``),
+    so ``c(-4, 93.6, 0, 1e6)`` stays fixed as in R (review finding R2-1).
+    ``Inf``, ``-Inf`` and ``NaN`` are spelt as R spells them.
+    """
+    numbers = [float(value) for value in values]
+    finite = [value for value in numbers if math.isfinite(value)]
+    if not finite:
+        return [_r_nonfinite_text(value) or "" for value in numbers]
+    negative = any(value < 0 for value in finite)
+    signed_left = []
+    right = []
+    significant = []
+    exponents = []
+    for value in finite:
+        if value == 0.0:
+            kpower, nsig = 0, 1
+        else:
+            mantissa, exponent = f"{abs(value):.{digits - 1}e}".split("e")
+            kpower = int(exponent)
+            nsig = max(1, len(mantissa.replace(".", "").rstrip("0")))
+        exponents.append(kpower)
+        significant.append(nsig)
+        signed_left.append(int(value < 0) + (kpower + 1 if kpower >= 0 else 1))
+        right.append(max(0, nsig - kpower - 1))
+    decimals = max(right)
+    fixed_width = max(signed_left) + decimals + (1 if decimals > 0 else 0)
+    mantissa_digits = max(significant) - 1
+    exponent_extra = 2 if max(abs(e) for e in exponents) >= 100 else 1
+    scientific_width = int(negative) + (mantissa_digits > 0) + mantissa_digits + 4 + exponent_extra
+    texts = []
+    for value in numbers:
+        special = _r_nonfinite_text(value)
+        if special is not None:
+            texts.append(special)
+        elif fixed_width <= scientific_width:
+            texts.append(f"{value:.{decimals}f}")
+        else:
+            texts.append(f"{value:.{mantissa_digits}e}")
+    return texts
+
+
+def r_print_table(
+    row_names: Sequence[str] | None,
+    columns: Sequence[tuple[str, Sequence[str]]],
+) -> str:
+    """Lay out pre-formatted columns as R's ``print.data.frame`` does.
+
+    Row names are left-aligned under a blank header; every column is
+    right-aligned to the wider of its header and values, one space apart.
+    """
+    headers = [str(name) for name, _values in columns]
+    cells = [[str(text) for text in values] for _name, values in columns]
+    widths = [
+        max([len(header)] + [len(text) for text in column])
+        for header, column in zip(headers, cells, strict=True)
+    ]
+    n_rows = len(cells[0]) if cells else 0
+    names = [str(name) for name in row_names] if row_names is not None else None
+    name_width = max((len(name) for name in names), default=0) if names is not None else 0
+    prefix = " " * name_width + " " if names is not None else ""
+    lines = [
+        prefix
+        + " ".join(header.rjust(width) for header, width in zip(headers, widths, strict=True))
+    ]
+    for row in range(n_rows):
+        start = names[row].ljust(name_width) + " " if names is not None else ""
+        lines.append(
+            start
+            + " ".join(
+                column[row].rjust(width) for column, width in zip(cells, widths, strict=True)
+            )
+        )
+    return "\n".join(lines)

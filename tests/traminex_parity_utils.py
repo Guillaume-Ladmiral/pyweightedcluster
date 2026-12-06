@@ -10,7 +10,7 @@ This module provides the traminex side of that harness:
 
 - :func:`import_traminex_or_skip` / the ``traminex_mod`` fixture — gate tests
   on traminex being importable. traminex is a *local* project (not on PyPI),
-  installed editable into this project's environment (AGENTS.md, "Standard
+  installed from reviewed source into this project's environment (AGENTS.md, "Standard
   Commands"); when it is absent the tests skip, or fail when
   ``WC_PARITY_STRICT=1`` (same strict switch as ``r_parity_utils``).
 - :func:`to_traminex_sts` — convert this project's plain integer/string state
@@ -20,7 +20,6 @@ This module provides the traminex side of that harness:
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -28,14 +27,9 @@ import pytest
 
 from .r_parity_utils import is_strict_parity_mode
 
-# The sibling checkout sits beside this repository, whether the family lives side by
-# side in the projects folder or inside its parent folder, so the path is computed.
-TRAMINEX_ROOT = Path(__file__).resolve().parents[2] / "PROJECT_TRAMINEX"
-
 _TRAMINEX_MISSING = (
-    "traminex is not importable. It is a local dependency: install it editable "
-    "into this project's environment first: "
-    f".venv/bin/python -m pip install --no-deps --no-build-isolation -e {TRAMINEX_ROOT}"
+    "traminex is not importable. Install the reviewed provider in this environment "
+    "using the Standard Commands in AGENTS.md."
 )
 
 

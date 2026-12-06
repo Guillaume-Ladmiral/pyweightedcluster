@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import threading
 from numbers import Integral
 
 import numpy as np
@@ -7,16 +9,20 @@ import numpy as np
 from ._quality_contract import (
     cluster_asw_core_compatible,
     finite_distance_squares_need_scaling,
+    finite_joint_moments_need_scaling,
     finite_pair_masses_need_scaling,
+    require_symmetric_kernel_distance,
     validate_kernel_distance,
     validate_kernel_labels,
     validate_kernel_weights,
 )
 
-try:
-    from numba import njit, prange
-except ImportError as e:  # pragma: no cover
-    raise ImportError("Numba is required for the numba fallback module") from e
+if os.environ.get("WC_DISABLE_NUMBA") == "1":
+    raise ModuleNotFoundError(
+        "weightedcluster Numba kernels disabled by WC_DISABLE_NUMBA", name=__name__
+    )
+
+from numba import njit, prange  # noqa: E402
 
 
 @njit(cache=True)
@@ -163,6 +169,7 @@ def _cluster_quality_numba(  # pragma: no cover - JIT body, untraceable by cover
 
 def cluster_quality_numba(D: np.ndarray, labels: np.ndarray, weights: np.ndarray | None = None):
     original_D = validate_kernel_distance(D).astype(np.float64, copy=False)
+    require_symmetric_kernel_distance(original_D)
     labels = validate_kernel_labels(labels, expected_n=original_D.shape[0]).astype(
         np.int32, copy=False
     )
@@ -178,7 +185,8 @@ def cluster_quality_numba(D: np.ndarray, labels: np.ndarray, weights: np.ndarray
     active_pairs = active[:, None] & active[None, :]
     active_distances = original_D[active_pairs]
     distance_range_loss = finite_distance_squares_need_scaling(active_distances)
-    if pair_range_loss or distance_range_loss:
+    joint_range_loss = finite_joint_moments_need_scaling(original_D, w)
+    if pair_range_loss or distance_range_loss or joint_range_loss:
         from ._fallback import cluster_quality as stable_cluster_quality
 
         return stable_cluster_quality(original_D, labels, w)
@@ -296,6 +304,13 @@ def _validate_probability_rows(
     return probabilities
 
 
+# Numba's workqueue threading layer aborts the process when parallel kernels
+# are launched concurrently from several Python threads, as seqnullcqi's
+# thread workers did. Launches are serialized; each launch still runs its
+# prange loop on every core (2026-11-22 integrated audit, M20).
+_PARALLEL_KERNEL_LOCK = threading.Lock()
+
+
 def seqnull_random_from_probs_numba(
     freqs_t: np.ndarray,
     p_glob: np.ndarray,
@@ -322,14 +337,15 @@ def seqnull_random_from_probs_numba(
         expected_shape=(n_time, n_states),
     )
     validated_seed = _validate_numba_seed(seed, n_rows=n_rows)
-    return _seqnull_random_from_probs_numba(
-        validated_time,
-        validated_global,
-        bool(time_varying),
-        n_rows,
-        n_time,
-        validated_seed,
-    )
+    with _PARALLEL_KERNEL_LOCK:
+        return _seqnull_random_from_probs_numba(
+            validated_time,
+            validated_global,
+            bool(time_varying),
+            n_rows,
+            n_time,
+            validated_seed,
+        )
 
 
 def seqnull_markov_numba(
@@ -357,10 +373,11 @@ def seqnull_markov_numba(
         expected_shape=(n_states, n_states),
     )
     validated_seed = _validate_numba_seed(seed, n_rows=n_rows)
-    return _seqnull_markov_numba(
-        validated_transition,
-        validated_initial,
-        n_rows,
-        n_time,
-        validated_seed,
-    )
+    with _PARALLEL_KERNEL_LOCK:
+        return _seqnull_markov_numba(
+            validated_transition,
+            validated_initial,
+            n_rows,
+            n_time,
+            validated_seed,
+        )

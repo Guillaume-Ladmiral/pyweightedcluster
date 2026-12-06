@@ -66,6 +66,24 @@ def fail_or_xfail(message: str) -> None:
     pytest.xfail(message)
 
 
+def parity_values_match(python_value: float, r_value: float, *, atol: float, rtol: float) -> bool:
+    """Compare one Python and one R value with exact non-finite semantics.
+
+    Finite values must be close; NaN matches only NaN; an infinity matches
+    only the same infinity; NaN or an infinity against a finite value fails.
+    The former comparators accepted any pair of non-finite values
+    (2026-11-22 integrated audit, M28). Missing statistics are refused by the
+    callers before any value reaches this function.
+    """
+    left = float(python_value)
+    right = float(r_value)
+    if np.isnan(left) or np.isnan(right):
+        return bool(np.isnan(left) and np.isnan(right))
+    if np.isinf(left) or np.isinf(right):
+        return left == right
+    return bool(np.isclose(left, right, atol=atol, rtol=rtol))
+
+
 def fail_parity(message: str) -> NoReturn:
     """Report a Python-versus-R value mismatch: a failure in every mode.
 
@@ -310,6 +328,7 @@ class RParitySession:
         weighted: bool = True,
         perc: bool = False,
         group_levels: Sequence[Any] | None = None,
+        ordered: bool = False,
         omit_diss: bool = False,
     ) -> dict[str, Any]:
         """Return normalized live-R ``seqclustname`` factor semantics."""
@@ -353,7 +372,9 @@ class RParitySession:
             self.r.assign(group_name, _r_vector(list(group)))
             if group_levels is not None:
                 self.r.assign(levels_name, _r_vector(list(group_levels)))
-                self.r(f"{group_name} <- factor({group_name}, levels={levels_name})")
+                self.r(
+                    f"{group_name} <- factor({group_name}, levels={levels_name}, ordered={str(ordered).upper()})"
+                )
             if weights is None:
                 self.r(f"{weights_name} <- NULL")
             else:
@@ -4094,11 +4115,12 @@ class RParitySession:
         method: str,
         weights: np.ndarray | None = None,
         npass: int = 0,
+        square_input: bool = False,
     ) -> dict[str, Any]:
         """Run an installed-R k-medoids method with fixed initial medoids.
 
-        WeightedCluster 2.0 exposes three method names, but its compiled
-        ``PAM`` branch raises an implementation error. Returning that condition
+        WeightedCluster 2.0 exposes three method names, with PAM supported
+        on a square matrix and refused for a condensed distance. Returning that condition
         as data lets the parity test pin the installed behavior without hiding
         or xfail-ing it.
         """
@@ -4110,7 +4132,7 @@ class RParitySession:
         self.r.assign("npass", ro.IntVector([int(npass)]))
         self.r(
             "res <- tryCatch("
-            "wcKMedoids(as.dist(D), k=as.integer(k), weights=weights, "
+            f"wcKMedoids({'D' if square_input else 'as.dist(D)'}, k=as.integer(k), weights=weights, "
             "initialclust=initialclust, method=as.character(method), "
             "npass=as.integer(npass)), "
             "error=function(e) conditionMessage(e))"
@@ -4120,6 +4142,7 @@ class RParitySession:
         return {
             "clustering": np.asarray(self.r("as.integer(res$clustering)"), dtype=int).reshape(-1),
             "stats": self._named_numeric_vector("res$stats"),
+            "loss": float(self.r("res$info[1]")[0]),
         }
 
     def wc_kmedrange_contract(

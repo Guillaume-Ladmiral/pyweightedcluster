@@ -98,9 +98,11 @@ def test_c_and_en_us_collation_have_the_distinct_order_that_requires_pinning():
 def test_ci_declares_real_backend_tiers_and_pins_strict_locale():
     workflow = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert "backend: [compiled, pure, numba]" in workflow
-    assert 'mv "$core_path" "$core_path.disabled"' in workflow
-    assert 'mv "$core_path.disabled" "$core_path"' in workflow
-    assert "verified backend tier" in workflow
+    assert "-DWC_BUILD_CORE=OFF" in workflow
+    # Since the 2026-11-22 integrated audit (L63) the selected tier is kept for
+    # the full suite: the disabled core is no longer restored.
+    assert 'mv "$core_path.disabled" "$core_path"' not in workflow
+    assert "scripts/check_backend_profile.py" in workflow
     assert "LC_ALL: C.UTF-8" in workflow
     assert "WC_PARITY_STRICT: '1'" in workflow
     assert "-rsxX -p no:randomly" in workflow

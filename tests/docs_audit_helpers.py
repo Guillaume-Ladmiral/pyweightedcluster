@@ -106,11 +106,19 @@ def run_package_doctests(package) -> PackageDoctestSummary:
     )
     attempted = 0
     failed = 0
+    imported = 0
     for name in sorted(names):
-        result = doctest.testmod(importlib.import_module(name), verbose=False)
+        try:
+            module = importlib.import_module(name)
+        except ModuleNotFoundError as error:
+            if name == f"{package.__name__}._numba" and error.name in ("numba", name):
+                continue
+            raise
+        imported += 1
+        result = doctest.testmod(module, verbose=False)
         attempted += result.attempted
         failed += result.failed
-    return PackageDoctestSummary(len(names), attempted, failed)
+    return PackageDoctestSummary(imported, attempted, failed)
 
 
 class DocumentationExampleError(RuntimeError):

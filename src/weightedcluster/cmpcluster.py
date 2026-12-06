@@ -130,15 +130,20 @@ def wcCmpCluster(
       after normalizing distances before squaring, retains a scale-relative
       positive spectrum, normalizes coordinates for Ward, and restores linkage
       heights (approximation mode). If False, uses exact ward.D2 Lance-Williams
-      updates directly on the precomputed distance matrix.
+      updates directly on the precomputed distance matrix. The embedding is
+      unweighted: case weights do not shape that hierarchy (a warning says so
+      when non-uniform weights are given), but they still weight the quality
+      statistics computed from it. This Python-only option has no R counterpart.
     - random_state: optional base seed used by stochastic PAM branches.
     - replay_starts: explicit zero-based standalone-PAM medoids by K.
 
     Returns a typed, dict-compatible ``clustrangefamily`` mapping.
 
-    Flexible-beta chooses the exact smallest dissimilarity. Only exactly equal
-    candidates use deterministic pair ordering; no absolute near-tie tolerance
-    changes the hierarchy under a common positive distance scale.
+    Flexible-beta chooses the exact smallest dissimilarity. Exactly equal
+    candidates follow ``cluster::agnes``: a merged cluster keeps the smaller
+    index of its pair, and the last tied pair in index order is merged. No
+    absolute near-tie tolerance changes the hierarchy under a common positive
+    distance scale. Dissimilarities must be finite and non-negative.
     """
     D = _coerce_range_distance(diss)
     w = _coerce_range_weights(weights, D.shape[0])
@@ -159,6 +164,15 @@ def wcCmpCluster(
         if random_state < 0:
             raise ValueError("random_state must be non-negative")
     methods = _normalize_cmpcluster_methods(method, has_weights=w is not None)
+    if np.any(np.isinf(D)) or np.any(D < 0.0):
+        # One refusal for every method (2026-11-22 integrated audit, L6). PAM
+        # already refused such input; the hierarchies refused it only after
+        # some linkages, while single, ward.D2 and others ran on it. Negative or
+        # infinite values are not dissimilarities, and the Ward-type updates are
+        # undefined for infinity. R computes single/complete/average linkages
+        # on such input (declared in docs/R_MIGRATION_GUIDE.md). NaN keeps
+        # fastcluster's own "NaN dissimilarity value" refusal, as in R.
+        raise ValueError("wcCmpCluster requires finite and non-negative dissimilarities")
 
     out: dict[str, object] = {}
     pam_replay = _validate_cmpcluster_replay_starts(
@@ -182,6 +196,16 @@ def wcCmpCluster(
 
         if algorithm_name.startswith("ward."):
             if embed_then_ward:
+                if w is not None and not np.all(w == w[0]):
+                    # The classical-MDS approximation is unweighted, so case
+                    # weights cannot shape this hierarchy (2026-11-22 audit, L8).
+                    warnings.warn(
+                        "embed_then_ward=True builds the Ward hierarchy from an unweighted "
+                        "classical-MDS embedding: the case weights do not shape the "
+                        "hierarchy, although they still weight its quality statistics",
+                        UserWarning,
+                        stacklevel=2,
+                    )
                 coordinates = _embed_cmds(D)
                 coordinate_scale = float(np.max(np.abs(coordinates)))
                 linkage_coordinates = (
@@ -200,6 +224,10 @@ def wcCmpCluster(
                     members=w,
                 )
         elif algorithm_name == "diana":
+            if maxcluster_int < 3:
+                # R's wcCmpCluster gives every hierarchy, DIANA included, to
+                # as.clustrange, which refuses ncluster < 3 (2026-11-22 audit, L11).
+                raise ValueError("ncluster should be greater than 2")
             labels_by_k = _cluster_diana(D, maxcluster_int)
             hierarchy_columns = {f"cluster{k}": labels_by_k[k] for k in kvals if k in labels_by_k}
             diana_range = as_clustrange(
@@ -361,6 +389,11 @@ def _linkage_flexible_beta(y: np.ndarray, alpha: float = 0.625) -> np.ndarray:
     sizes[:n] = 1.0
     active = list(range(n))
     Z = np.zeros((n - 1, 4), dtype=float)
+    # cluster::agnes keeps a merged cluster at the smaller index of the pair and,
+    # scanning pairs (l, j) with l < j in index order, takes the last pair at the
+    # minimal dissimilarity. Tracking each node's representative index reproduces
+    # that tie rule (2026-11-22 integrated audit, M8).
+    representative = list(range(max_nodes))
 
     # ``cluster::agnes(method="flexible", par.method=a)`` expands a scalar
     # parameter to (a, a, 1 - 2a, 0).
@@ -370,16 +403,23 @@ def _linkage_flexible_beta(y: np.ndarray, alpha: float = 0.625) -> np.ndarray:
 
     for step in range(n - 1):
         best_pair = None
+        best_key = (-1, -1)
         best_d = np.inf
         for ai, i in enumerate(active[:-1]):
+            row = dist[i]
             for j in active[ai + 1 :]:
-                dij = float(dist[i, j])
-                if not np.isfinite(dij):
+                dij = float(row[j])
+                if not (-np.inf < dij <= best_d) or dij == np.inf:
+                    # Larger, NaN (inactive) or non-finite: never selected.
                     continue
-                pair = (i, j) if i < j else (j, i)
-                if dij < best_d or (dij == best_d and best_pair is not None and pair < best_pair):
+                # The tie key is needed only for a candidate pair; building it
+                # for every pair made the loop twice as slow (independent review).
+                ri, rj = representative[i], representative[j]
+                key = (ri, rj) if ri < rj else (rj, ri)
+                if dij < best_d or (best_pair is not None and key > best_key):
                     best_d = dij
-                    best_pair = pair
+                    best_pair = (i, j) if i < j else (j, i)
+                    best_key = key
 
         if best_pair is None:
             raise ValueError("flexible-beta linkage failed: no active pair found")
@@ -403,6 +443,7 @@ def _linkage_flexible_beta(y: np.ndarray, alpha: float = 0.625) -> np.ndarray:
             dist[new_id, c] = dist[c, new_id] = dnew
 
         sizes[new_id] = sij
+        representative[new_id] = min(int(representative[i]), int(representative[j]))
         active = [a for a in active if a not in (i, j)]
         active.append(new_id)
 

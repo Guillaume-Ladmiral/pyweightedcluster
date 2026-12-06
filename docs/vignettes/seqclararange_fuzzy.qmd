@@ -21,11 +21,8 @@ ipynb-shell-interactivity: all
 This vignette demonstrates CLARA-style clustering for sequences using `seqclararange`, with:
 
 - Crisp and fuzzy c-medoids modes on subsamples
-- The five WeightedCluster 2.0 criteria on full data: distance,
-  Davies–Bouldin (DB), Xie–Beni (XB), PBM, and Average Marginal Silhouette
-  (AMS)
-- Python-only criteria add PBC, HG, HGSD, ASW, ASWw, CH, R2, CHsq, R2sq, and
-  HC
+- The five WeightedCluster 2.0 criteria are `distance`, `db`, `xb`, `pbm`, and `ams`.
+- Python-only criteria are `pbc`, `hg`, `hgsd`, `asw`, `asww`, `ch`, `r2`, `chsq`, `r2sq`, and `hc`.
 - Selection minimizes distance, DB, XB, and HC and maximizes PBM, AMS, PBC, HG,
   HGSD, ASW, ASWw, CH, R2, CHsq, and R2sq. This keeps HC aligned with
   `clustrange` and `clustrangefamily`; a family result is returned when multiple
@@ -59,9 +56,9 @@ from weightedcluster import seqclararange
 out = seqclararange(
     X,
     R=10,
-    sample_size=4,
+    sample_size=12,
     kvals=[2, 3],
-    seqdist_args={"method": "OM", "indel": 1.0},
+    seqdist_args={"method": "OM", "indel": 1.0, "sm": 2},  # OM needs costs, as in R
     method="crisp",
     criteria=("db",),  # select the best run by minimum DB
     random_state=123,
@@ -106,7 +103,7 @@ The fuzzy mode uses `fcmdd` under the hood on subsample distances, then projects
 out_fz = seqclararange(
     X,
     R=10,
-    sample_size=4,
+    sample_size=12,
     kvals=[2],
     seqdist_args={"method": "HAM"},
     method="fuzzy",
@@ -126,8 +123,21 @@ if best_membership is not None:
 ```
 
 Notes:
-- For `method="fuzzy"`, `membership` has shape (N, K).
-- For `method="noise"`, the exported matrix includes an extra noise column (N, K+1).
+- The exported `membership` has **one row per distinct case** (the aggregated
+  sequences CLARA works on), not one per observation: for `method="fuzzy"` its shape
+  is (number of distinct cases, K), and `method="noise"` adds a noise column (K+1).
+- `out_fz["clustering"][f"cluster{k}"]` already holds one row per observation. To map
+  the exported rows back yourself, index them with `wcAggregateCases(X)["disaggIndex"]`;
+  the result equals that per-observation clustering:
+
+```{python}
+# docs-audit: sequential
+from weightedcluster import wcAggregateCases
+
+if best_membership is not None:
+    per_observation = U[np.asarray(wcAggregateCases(X)["disaggIndex"])]
+    print("per-observation shape:", per_observation.shape)
+```
 
 ## Ward linkage note (hierarchical comparisons)
 

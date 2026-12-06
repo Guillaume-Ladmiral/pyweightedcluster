@@ -7,11 +7,12 @@ the current live R source (TraMineR 2.2-14), not with the old Python copy.
 These tests pin the public ``sequences_distance`` path (now traminex-backed) to
 ``TraMineR::seqdist`` and — crucially — record, per metric, **which R
 normalization** ``normalize=True`` corresponds to. That is the low-level helper
-mapping; clustering workflows may select normalized or raw forms from their
-configuration. In particular, ``seqclararange`` maps ``norm="none"`` to
-``normalize=False``, ``norm="length"`` to ``normalize=True``, and
-``norm="maxlength"`` to a raw distance plus an explicit length scale. The
-low-level mapping is:
+mapping; clustering workflows select their form from their configuration. Since
+the 2026-11-22 integrated-audit fix cycle (finding M1), ``seqclararange`` passes
+``norm="none"`` or R's ``norm="maxlength"`` (``"length"`` being its alias) to the
+helpers, which compute R's maxlength (pinned in
+``tests/test_fix_20261122_distances.py``); the former mapping used the low-level
+form below or a raw distance times ``1/L``. The low-level mapping is:
 
 - ``HAM``  : Hamming with unit mismatch cost.
   ``normalize=True``  == R ``seqdist(method="HAM", sm=unit, norm="maxlength")``;

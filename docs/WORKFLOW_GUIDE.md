@@ -55,7 +55,7 @@ Shared parallel contract:
 
 ### Typical path
 
-1. `seqclararange(seqdata, kvals, seqdist_args=..., ...)`
+1. `seqclararange(seqdata, *, kvals=..., seqdist_args=..., ...)` (every argument after `seqdata` is keyword-only)
 2. Optional `bootclustrange(clustrange_obj, seqdata, ...)`
 3. Optional `seqnullcqi(seqdata, clustrange_obj, ...)`
 
@@ -76,7 +76,7 @@ X = np.array([
 cr = seqclararange(
     X,
     R=10,
-    sample_size=4,
+    sample_size=12,
     kvals=[2, 3],
     seqdist_args={"method": "HAM"},
     criteria=("distance",),
@@ -90,7 +90,9 @@ print(cr["stats"].keys())
 ## Bootstrap Validation (`bootclustrange`)
 
 Use this to quantify variability of quality indices under subsampling.
-`bootclustrange` always recomputes full-data and resampled distances from `seqdata`; it does not reuse or accept a hidden `object["diss"]` payload.
+`bootclustrange` always recomputes resampled distances from `seqdata`; it does not reuse or accept a hidden `object["diss"]` payload. The Python-only full-data baseline (`additions["baseline_stats"]`) needs one N x N
+distance matrix, so its time and memory grow with the square of N; R computes
+distances only per replicate. Pass `compute_baseline=False` for large data.
 
 ```python
 # docs-audit: sequential id=workflow-bootstrap-smoke
@@ -170,7 +172,9 @@ Use `wcKMedRange` when:
 
 ## R-Compatibility Notes
 
-- Cluster labels are exposed as 1-based.
+- Cluster labels are R's: `wcKMedoids` and `wcKMedRange` give each row the one-based
+  observation position of its medoid (for example `[2, 2, 2, 5, 5, 5]`), and
+  hierarchical cuts give `1..K`; neither is a zero-based index.
 - R-style field naming is preserved where meaningful (e.g., `hclust.method`, `seqdist.args`).
 - `wcCmpCluster` requires `maxcluster` and defaults to R's
   `pam_combine=True`; explicit zero-based `replay_starts` make the standalone

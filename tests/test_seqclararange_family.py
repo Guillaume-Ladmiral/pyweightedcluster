@@ -21,6 +21,10 @@ def test_seqclararange_family_structure():
         seqdist_args={"method": "HAM"},
         method="crisp",
         criteria=["distance", "db"],
+        # Each draw holds at least max(kvals) distinct cases: R stops when a draw
+        # has fewer (2026-11-22 integrated audit, M10), which these seeded
+        # random draws on four to six sequences sometimes did.
+        replay_samples=np.array([[0, 1, 2], [1, 2, 3], [0, 2, 3], [0, 1, 3]]),
         random_state=7,
     )
     # Family keys include param, allstats, and each criterion

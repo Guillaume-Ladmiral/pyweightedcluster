@@ -564,6 +564,7 @@ def test_user_prior_rejects_partial_shape_nonfinite_reordered_or_extra_entries(
         b3.prepare_prior(prepared, user_prior=specification)
 
 
+@pytest.mark.qualified_bayesian
 def test_direct_pymc_model_has_named_coordinates_one_categorical_and_no_b2_weight(
     partition_result, regression_frame
 ):
@@ -594,6 +595,7 @@ def test_direct_pymc_model_has_named_coordinates_one_categorical_and_no_b2_weigh
     assert "partition_posterior" not in inspect.signature(b3.build_component_model).parameters
 
 
+@pytest.mark.qualified_bayesian
 def test_direct_pymc_model_compiles_and_draws_exact_reference_zeros_and_simplexes(
     partition_result, regression_frame
 ):
@@ -1169,6 +1171,7 @@ def test_sampler_diagnostic_policy_passes_exact_supported_values():
     assert diagnostic.failure_reasons == ()
 
 
+@pytest.mark.qualified_bayesian
 def test_nan_diagnostic_reduction_is_invariant_to_summary_order():
     """Finding F-08: a NaN anywhere must be detected wherever it sits.
 
@@ -1361,6 +1364,7 @@ def test_material_warning_terms_are_an_explicit_allowlist_not_a_blanket_check():
     assert not b3.classify_warning("").material
 
 
+@pytest.mark.qualified_bayesian
 def test_material_warning_gate_sees_a_real_pymc_divergence_through_the_logging_channel():
     """Finding F-03: PyMC 6.0.1 reports sampler diagnostics through `logging`.
 
@@ -1454,6 +1458,7 @@ def test_sample_wrapper_passes_fixed_serial_direct_pymc_arguments(monkeypatch):
     ]
 
 
+@pytest.mark.qualified_bayesian
 def test_orchestration_runs_shared_prior_once_and_each_exact_component_once(
     partition_result, regression_frame, monkeypatch
 ):
@@ -1505,6 +1510,7 @@ def test_orchestration_runs_shared_prior_once_and_each_exact_component_once(
     assert not hasattr(result, "total_variance")
 
 
+@pytest.mark.qualified_bayesian
 def test_orchestration_retains_failed_component_mass_continues_and_never_retries(
     partition_result, regression_frame, monkeypatch
 ):
@@ -1599,6 +1605,7 @@ def test_posterior_predictive_wrapper_uses_all_retained_draws_and_fixed_seed(mon
     ]
 
 
+@pytest.mark.qualified_bayesian
 def test_target_summary_retains_94_interval_sign_mcse_ess_rhat_and_growth():
     b3 = _module()
     rng = np.random.default_rng(551)
@@ -1624,6 +1631,7 @@ def test_target_summary_retains_94_interval_sign_mcse_ess_rhat_and_growth():
     assert summary.growth.status == "pass"
 
 
+@pytest.mark.qualified_bayesian
 def test_component_fit_builds_summaries_effects_predictive_and_pass_status(
     partition_result, regression_frame, monkeypatch
 ):
@@ -1797,6 +1805,7 @@ def _binary_quadrature_at_order(
     }
 
 
+@pytest.mark.qualified_bayesian
 def test_production_binary_matches_independent_81_by_81_gauss_hermite_reference(
     binary_production_replays,
 ):
@@ -1840,6 +1849,7 @@ def test_production_binary_matches_independent_81_by_81_gauss_hermite_reference(
     assert abs(float(np.mean(predictive_draws)) - estimates[81]["predictive"]) <= 0.03
 
 
+@pytest.mark.qualified_bayesian
 def test_bambi_018_same_backend_construction_matches_production_design(
     binary_production_replays,
 ):
@@ -1869,6 +1879,7 @@ def test_bambi_018_same_backend_construction_matches_production_design(
     assert bambi_model.family.link["p"].name == "softmax"
 
 
+@pytest.mark.qualified_bayesian
 def test_single_distinct_partition_production_fit_is_exact_replay_and_not_b4(
     binary_production_replays,
 ):
@@ -1909,6 +1920,7 @@ def test_single_distinct_partition_production_fit_is_exact_replay_and_not_b4(
         assert not hasattr(first, forbidden)
 
 
+@pytest.mark.qualified_bayesian
 def test_production_algebraic_predictive_diagnostic_and_timing_gate(
     binary_production_replays,
 ):
@@ -2022,6 +2034,7 @@ _B3_SIMULATION_SCENARIOS = (
     "scenario,labels,predictors,formula,continuous_predictors,counterfactual_steps",
     _B3_SIMULATION_SCENARIOS,
 )
+@pytest.mark.qualified_bayesian
 def test_fixed_seed_scientific_simulations_exercise_complete_production_path(
     scenario,
     labels,
@@ -2065,6 +2078,7 @@ def test_fixed_seed_scientific_simulations_exercise_complete_production_path(
         assert target.probability_above_zero >= 0.90
 
 
+@pytest.mark.qualified_bayesian
 def test_recorded_software_versions_cover_every_declared_runtime_dependency():
     """Finding F-15: recorded provenance must not drift from the declared set.
 

@@ -5,6 +5,7 @@ import sys
 import warnings
 from decimal import ROUND_FLOOR, Decimal, localcontext
 from fractions import Fraction
+from numbers import Real
 from typing import Any, Dict, Optional, Sequence
 
 import numpy as np
@@ -26,6 +27,10 @@ _R_CLUSTER_QUALITY_NAMES = (
     "R2sq",
     "HC",
 )
+
+
+def _is_plain_real(value: object) -> bool:
+    return isinstance(value, Real) and not isinstance(value, (bool, np.bool_))
 
 
 def _factorize_quality_labels(labels: Sequence[Any]) -> tuple[np.ndarray, list[Any]]:
@@ -59,6 +64,11 @@ def _factorize_quality_labels(labels: Sequence[Any]) -> tuple[np.ndarray, list[A
     if arr.dtype.kind in "biufc" and arr.dtype.kind != "c":
         levels_array = np.unique(arr)
         values = arr
+    elif arr.dtype == object and all(_is_plain_real(value) for value in arr.tolist()):
+        # Numbers held in an object array form a numeric R vector: order them
+        # numerically, keeping the caller's label values (2026-11-22 audit, L2).
+        values = arr
+        levels_array = np.asarray(sorted(dict.fromkeys(arr.tolist())), dtype=object)
     else:
         # R atomic vectors have one type. Mixed/object inputs therefore follow
         # R's character coercion and lexical factor-level ordering.
@@ -915,6 +925,7 @@ def _stable_observation_silhouettes(
     k: int,
     size_expansions: Sequence[Sequence[_PositiveTuple]],
     size_components: Sequence[_DyadicComponent],
+    branch_sizes: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Per-observation ASW and ASWw with exact dyadic accumulation.
 
@@ -961,7 +972,15 @@ def _stable_observation_silhouettes(
             [_positive_float_tuple(1.0)],
         )
         individual_within = within
-        if individual_denominator[0] <= 0:
+        # R's C kernel zeroes the own-cluster mean when its double running size
+        # is at most one; follow that decision rather than the exact size, which
+        # can exceed one by round-off (2026-11-22 integrated audit, M4).
+        at_most_one = (
+            individual_denominator[0] <= 0
+            if branch_sizes is None
+            else float(branch_sizes[ci]) <= 1.0
+        )
+        if at_most_one:
             individual_within = (0, 0)
             individual_denominator = unit_component
         asw_i[i] = _silhouette_from_dyadic_ratios(
@@ -1008,25 +1027,35 @@ def wcSilhouetteObs(
 
     k = int(labels.max()) + 1 if labels.size > 0 else 0
     sizes = np.bincount(labels, weights=w_accumulation, minlength=k).astype(float)
-    size_expansions, size_components = _cluster_mass_expansions(labels, w, k)
-    unit_component = _tuple_to_dyadic_component(_positive_float_tuple(1.0))
-    mass_rounding = any(
-        not np.isfinite(sizes[index])
-        or (sizes[index] == 1.0 and _dyadic_component_difference(component, unit_component)[0] != 0)
-        for index, component in enumerate(size_components)
-    )
-    if "ASW" in measures and mass_rounding:
-        stable_accumulation = True
-    if not stable_accumulation and _silhouette_has_ordinary_near_tie(
-        D, w, labels, sizes, k, measures
-    ):
-        stable_accumulation = True
+    if np.all(np.isfinite(w)) and not np.any(w < 0.0):
+        size_expansions, size_components = _cluster_mass_expansions(labels, w, k)
+        unit_component = _tuple_to_dyadic_component(_positive_float_tuple(1.0))
+        mass_rounding = any(
+            not np.isfinite(sizes[index])
+            or (
+                sizes[index] == 1.0
+                and _dyadic_component_difference(component, unit_component)[0] != 0
+            )
+            for index, component in enumerate(size_components)
+        )
+        if "ASW" in measures and mass_rounding:
+            stable_accumulation = True
+        if not stable_accumulation and _silhouette_has_ordinary_near_tie(
+            D, w, labels, sizes, k, measures
+        ):
+            stable_accumulation = True
+    else:
+        # An infinite weight has no exact representation, and the exact path
+        # represents positive weights only. R's routine uses the raw signed
+        # weights in plain double arithmetic, which the ordinary loop below
+        # reproduces: an infinite weight gives NaN where it enters a ratio, as
+        # in wcClusterQuality, instead of an internal OverflowError, and negative
+        # weights give R's values (2026-11-22 integrated audit, L3 and L4).
+        stable_accumulation = False
 
-    # Match R behaviour: ASW is undefined when a cluster has weighted size < 1.
-    cluster_below_one = any(
-        _positive_expansion_less(expansion, [_positive_float_tuple(1.0)])
-        for expansion in size_expansions
-    )
+    # Match R behaviour: ASW is undefined when a cluster's weighted size, as R's
+    # xtabs totals it, is below one (2026-11-22 integrated audit, M4).
+    cluster_below_one = has_cluster_weight_below_one(labels, w)
     if "ASW" in measures and cluster_below_one:
         if len(measures) == 1:
             raise ValueError(
@@ -1044,7 +1073,7 @@ def wcSilhouetteObs(
     n = D.shape[0]
     if stable_accumulation:
         asw_i, asw_w = _stable_observation_silhouettes(
-            D, labels, w, k, size_expansions, size_components
+            D, labels, w, k, size_expansions, size_components, branch_sizes=sizes
         )
         values = {"ASW": asw_i, "ASWw": asw_w}
         if len(measures) == 1:
@@ -1078,10 +1107,15 @@ def wcSilhouetteObs(
                 if val <= bik:
                     bik = val
 
-        aik_w = aik / sizes[ci] if sizes[ci] > 0.0 else np.nan
-        aik_i = (
-            0.0 if sizes[ci] <= inverse_weight_scale else (aik / (sizes[ci] - inverse_weight_scale))
-        )
+        # An infinite case weight makes these inf/inf, R's NaN; that is the
+        # documented result, not a numerical accident (2026-11-22 audit, L4).
+        with np.errstate(invalid="ignore", divide="ignore"):
+            aik_w = aik / sizes[ci] if sizes[ci] > 0.0 else np.nan
+            aik_i = (
+                0.0
+                if sizes[ci] <= inverse_weight_scale
+                else (aik / (sizes[ci] - inverse_weight_scale))
+            )
 
         denom_i = np.fmax(aik_i, bik)
         denom_w = np.fmax(aik_w, bik)
@@ -1430,7 +1464,25 @@ def _squares_leave_binary64_range(values: np.ndarray) -> bool:
     return bool(np.min(positive) < square_min or np.max(positive) > square_max)
 
 
-def compute_internal_indices(diss: np.ndarray, labels: Sequence[int]) -> Dict[str, float]:
+def _internal_index_weights(weights: object, n: int) -> np.ndarray:
+    if weights is None:
+        return np.ones(n, dtype=float)
+    values = np.asarray(weights, dtype=float).reshape(-1)
+    if values.shape != (n,):
+        raise ValueError(f"weights must be a vector of length {n}")
+    if not np.all(np.isfinite(values)):
+        raise ValueError("weights must be finite")
+    # A non-positive weight removes the case, as WeightedCluster's ordered-pair
+    # statistics ignore non-positive observations.
+    return np.where(values > 0.0, values, 0.0)
+
+
+def compute_internal_indices(
+    diss: np.ndarray,
+    labels: Sequence[int],
+    *,
+    weights: Optional[Sequence[float]] = None,
+) -> Dict[str, float]:
     """Compute Davies–Bouldin (DB), Xie–Beni (XB), and PBM indices on a full distance matrix.
 
     Parameters
@@ -1439,79 +1491,110 @@ def compute_internal_indices(diss: np.ndarray, labels: Sequence[int]) -> Dict[st
         (N, N) distance matrix
     labels : array-like
         Cluster labels (accepts 0-based or 1-based)
+    weights : array-like, optional
+        Finite case weights. The indices then equal those of the data in which
+        each case is repeated weight-many times (a non-positive weight removes
+        the case): medoids minimise weighted distance sums, scatter is the weighted
+        mean distance to the medoid as in WeightedCluster's weighted
+        Davies–Bouldin, and XB/PBM use weighted sums. ``None`` means unit
+        weights and gives identical numbers (2026-11-22 integrated audit, M2).
 
     Returns
     -------
     dict
         Dict with keys 'DB', 'XB', 'PBM' (NaN if cannot be computed)
 
+    Notes
+    -----
+    A medoid minimises the (weighted) sum of distances to its cluster; when
+    several candidates tie, the first in row order is used, so DB, XB and PBM
+    can depend on row order for tied data (every two-member cluster ties). The
+    definitions offer no order-invariant tie rule, and WeightedCluster defines
+    these criteria only inside CLARA, where medoids come from the clustering
+    (2026-11-22 integrated audit, M3). DB is NaN when a cluster has no positive
+    medoid separation from any other cluster (finding M7).
     """
     D_full, labs = _coerce_internal_index_inputs(diss, labels)
     N = D_full.shape[0]
+    nan_result = {"DB": float("nan"), "XB": float("nan"), "PBM": float("nan")}
     if N == 0 or labs.size == 0:
-        return {"DB": float("nan"), "XB": float("nan"), "PBM": float("nan")}
-    k = int(labs.max() + 1) if labs.size > 0 else 0
+        return nan_result
+    w = _internal_index_weights(weights, N)
+    active = w > 0.0
+    # Clusters without positive weight are absent from the expanded data.
+    clusters = [c for c in range(int(labs.max()) + 1) if np.any(active & (labs == c))]
+    k = len(clusters)
     if k < 2:
-        return {"DB": float("nan"), "XB": float("nan"), "PBM": float("nan")}
+        return nan_result
 
     # Keep the original finite distances until a ratio helper sees every local
     # exact-positive term. Dividing the whole matrix by its maximum can erase a
     # valid local separation when the matrix spans the full binary64 range.
-    med_full = np.empty(k, dtype=int)
-    for c in range(k):
-        idx = np.where(labs == c)[0]
-        subD = D_full[np.ix_(idx, idx)]
-        row_terms = [
-            [_positive_float_tuple(float(value)) for value in row if value > 0.0] for row in subD
+    def weighted_terms(row: int, columns: np.ndarray) -> list[_PositiveTuple]:
+        return [
+            _positive_product_tuple(float(w[j]), float(D_full[row, j]))
+            for j in columns
+            if D_full[row, j] > 0.0
         ]
+
+    members = [np.where(active & (labs == c))[0] for c in clusters]
+    med_full = np.empty(k, dtype=int)
+    for position, idx in enumerate(members):
+        row_terms = [weighted_terms(int(i), idx) for i in idx]
         best_row = 0
         for candidate in range(1, len(row_terms)):
             if _positive_expansion_less(row_terms[candidate], row_terms[best_row]):
                 best_row = candidate
-        med_full[c] = int(idx[best_row])
+        med_full[position] = int(idx[best_row])
 
     scatter: list[_PositiveTuple] = []
     within_distances: list[np.ndarray] = []
-    for c in range(k):
-        idx = np.where(labs == c)[0]
-        d_to_med = D_full[idx, med_full[c]]
+    within_weights: list[np.ndarray] = []
+    within_terms: list[_PositiveTuple] = []
+    for position, idx in enumerate(members):
+        d_to_med = D_full[idx, med_full[position]]
         within_distances.append(d_to_med)
-        scatter.append(
-            _positive_tuple_divide(
-                _positive_sum(d_to_med),
-                _positive_float_tuple(float(idx.size)),
-            )
-        )
+        within_weights.append(w[idx])
+        terms = [
+            _positive_product_tuple(float(weight), float(value))
+            for weight, value in zip(w[idx], d_to_med, strict=True)
+        ]
+        within_terms.extend(terms)
+        scatter.append(_positive_tuple_divide(_positive_sum_tuples(terms), _positive_sum(w[idx])))
     all_within_distances = np.concatenate(within_distances)
-    EK_tuple = _positive_sum(all_within_distances)
+    all_within_weights = np.concatenate(within_weights)
+    EK_tuple = _positive_sum_tuples(within_terms)
+    total_weight = _positive_tuple_to_float(_positive_sum(all_within_weights))
 
     M = np.zeros((k, k), dtype=float)
     for i in range(k):
         for j in range(i + 1, k):
-            if med_full[i] >= 0 and med_full[j] >= 0:
-                M[i, j] = M[j, i] = float(D_full[med_full[i], med_full[j]])
-            else:
-                M[i, j] = M[j, i] = np.nan
+            M[i, j] = M[j, i] = float(D_full[med_full[i], med_full[j]])
 
     DB_vals: list[_PositiveTuple] = []
+    db_undefined = False
     for i in range(k):
-        if med_full[i] < 0:
-            continue
         max_ratio = _ZERO_POSITIVE_TUPLE
+        usable = False
         for j in range(k):
-            if i == j or med_full[j] < 0:
+            if i == j:
                 continue
             denom = M[i, j]
             if denom <= 0 or np.isnan(denom):
                 continue
+            usable = True
             ratio = _positive_tuple_divide(
                 _positive_sum_tuples((scatter[i], scatter[j])),
                 _positive_float_tuple(float(denom)),
             )
             if _positive_tuple_less(max_ratio, ratio):
                 max_ratio = ratio
+        if not usable:
+            # The cluster's ratio is undefined (0/0) or unbounded (s/0): the
+            # mean is undefined, not the ideal score 0 (2026-11-22 audit, M7).
+            db_undefined = True
         DB_vals.append(max_ratio)
-    if not DB_vals:
+    if db_undefined or not DB_vals:
         DB = float("nan")
     else:
         DB = _positive_tuple_ratio(
@@ -1522,38 +1605,44 @@ def compute_internal_indices(diss: np.ndarray, labels: Sequence[int]) -> Dict[st
     min_cdist = np.inf
     for i in range(k):
         for j in range(i + 1, k):
-            if med_full[i] >= 0 and med_full[j] >= 0:
-                d = M[i, j]
-                if d > 0 and d < min_cdist:
-                    min_cdist = d
+            d = M[i, j]
+            if d > 0 and d < min_cdist:
+                min_cdist = d
     if np.isfinite(min_cdist) and min_cdist > 0:
         with np.errstate(over="ignore", under="ignore", invalid="ignore"):
-            ordinary_ss = float(np.sum(all_within_distances**2))
+            ordinary_ss = float(np.sum(all_within_weights * all_within_distances**2))
+            ordinary_denominator = float(total_weight * (min_cdist**2))
         positive_within = bool(np.any(all_within_distances > 0.0))
         aggregate_square_range_loss = positive_within and (
             ordinary_ss == 0.0 or not np.isfinite(ordinary_ss)
         )
+        # XB does not depend on the scale of the weights, but the product of a
+        # tiny total weight and the squared separation can underflow on its
+        # own: 4e-150 * 1e-200 gave inf (independent review, R2-3).
+        denominator_range_loss = not (
+            sys.float_info.min <= ordinary_denominator <= sys.float_info.max
+        )
         if (
             _squares_leave_binary64_range(np.append(all_within_distances, min_cdist))
-            or min_cdist > math.sqrt(sys.float_info.max / float(N))
+            or min_cdist > math.sqrt(sys.float_info.max / float(max(total_weight, 1.0)))
             or aggregate_square_range_loss
+            or denominator_range_loss
         ):
             XB = _stable_weighted_squared_distance_ratio(
                 all_within_distances,
-                np.ones(all_within_distances.size, dtype=float),
+                all_within_weights,
                 distance_denominator=min_cdist,
-                coefficient_denominator=float(N),
+                coefficient_denominator=total_weight,
             )
         else:
-            XB = float(ordinary_ss / (N * (min_cdist**2)))
+            XB = float(ordinary_ss / ordinary_denominator)
     else:
         XB = float("nan")
 
     # PBM (Pakhira, Bandyopadhyay, and Maulik):
     # ((E1 / EK) * (Dk / k)) ** 2.
-    row_terms = [
-        [_positive_float_tuple(float(value)) for value in row if value > 0.0] for row in D_full
-    ]
+    active_rows = np.where(active)[0]
+    row_terms = [weighted_terms(int(i), active_rows) for i in active_rows]
     global_med = 0
     for candidate in range(1, len(row_terms)):
         if _positive_expansion_less(row_terms[candidate], row_terms[global_med]):
@@ -1570,13 +1659,22 @@ def compute_internal_indices(diss: np.ndarray, labels: Sequence[int]) -> Dict[st
     else:
         E1 = _positive_tuple_to_float(E1_tuple)
         EK = _positive_tuple_to_float(EK_tuple)
-        try:
-            pbm_ratio = float(E1 / EK)
-            pbm_base = float(pbm_ratio * Dk / max(1, k))
-            PBM = float(pbm_base**2)
-        except OverflowError:
-            pbm_base = float("inf")
-            PBM = float("inf")
+        pbm_ratio = float("nan")
+        if E1 < sys.float_info.min or EK < sys.float_info.min:
+            # A weighted sum below the normal range has lost its significand
+            # (both are 0.0 for weights 1e-300 and distances near 1e-30, which
+            # raised ZeroDivisionError); the exact tuples keep the ratio
+            # (independent review, R2-3).
+            pbm_base = float("nan")
+            PBM = float("nan")
+        else:
+            try:
+                pbm_ratio = float(E1 / EK)
+                pbm_base = float(pbm_ratio * Dk / max(1, k))
+                PBM = float(pbm_base**2)
+            except OverflowError:
+                pbm_base = float("inf")
+                PBM = float("inf")
         if (
             not np.isfinite(pbm_base)
             or pbm_base == 0.0
@@ -1664,7 +1762,12 @@ def pbm_index(diss: np.ndarray, labels: Sequence[int]) -> float:
     return float(compute_internal_indices(diss, labels)["PBM"])
 
 
-def dunn_index(diss: np.ndarray, labels: Sequence[int]) -> float:
+def dunn_index(
+    diss: np.ndarray,
+    labels: Sequence[int],
+    *,
+    weights: Optional[Sequence[float]] = None,
+) -> float:
     """Compute Dunn index: min(inter-cluster distance) / max(intra-cluster diameter).
 
     Parameters
@@ -1673,6 +1776,10 @@ def dunn_index(diss: np.ndarray, labels: Sequence[int]) -> float:
         (N, N) distance matrix
     labels : array-like
         Cluster labels (1-based or 0-based)
+    weights : array-like, optional
+        Non-negative case weights; a zero weight removes the case, and positive
+        weights do not change minima or maxima, exactly as repeating each case
+        weight-many times would (2026-11-22 integrated audit, M2).
 
     Returns
     -------
@@ -1685,6 +1792,14 @@ def dunn_index(diss: np.ndarray, labels: Sequence[int]) -> float:
     where δ is minimum inter-cluster distance and Δ is cluster diameter.
     """
     D, labs = _coerce_internal_index_inputs(diss, labels)
+    if labs.size == 0:
+        return float("nan")
+    w = _internal_index_weights(weights, D.shape[0])
+    active = w > 0.0
+    if not np.all(active):
+        keep = np.where(active)[0]
+        D = D[np.ix_(keep, keep)]
+        _, labs = np.unique(labs[keep], return_inverse=True)
 
     k = int(labs.max() + 1) if labs.size > 0 else 0
     if k < 2:
@@ -1747,7 +1862,7 @@ def _apply_nonfinite_silhouette_contract(
     w = np.ones(D.shape[0], dtype=float) if weights is None else weights
     sizes = np.bincount(labels0, weights=w, minlength=len(cluster_levels)).astype(float)
     asww_obs = wcSilhouetteObs(D, labels0, weights=w, measure="ASWw")
-    if np.any(sizes < 1.0):
+    if has_cluster_weight_below_one(labels0, w):
         asw_obs = np.full(D.shape[0], np.nan, dtype=float)
     else:
         asw_obs = wcSilhouetteObs(D, labels0, weights=w, measure="ASW")
@@ -1811,11 +1926,14 @@ def _pure_public_quality_result(
         and np.allclose(D, D.T)
         and np.allclose(np.diag(D), 0.0)
     ):
-        internal_idx = compute_internal_indices(D, labels0)
+        finite_weights = weights is None or bool(np.all(np.isfinite(weights)))
+        internal_idx = (
+            compute_internal_indices(D, labels0, weights=weights) if finite_weights else {}
+        )
         stats["DB"] = internal_idx.get("DB", float("nan"))
         stats["XB"] = internal_idx.get("XB", float("nan"))
         stats["PBM"] = internal_idx.get("PBM", float("nan"))
-        stats["Dunn"] = dunn_index(D, labels0)
+        stats["Dunn"] = dunn_index(D, labels0, weights=weights) if finite_weights else float("nan")
     else:
         # The ten inherited R statistics intentionally retain upstream edge
         # propagation. Python-only indices have a stricter distance contract
@@ -2114,8 +2232,14 @@ def wcFuzzyQuality(
         XBf = float("nan")
     # AMS
     labels1b = (np.argmax(U, axis=1) + 1).astype(int)
-    sil_measure = "ASWw" if weights is not None else "ASW"
-    sil = wcSilhouetteObs(D, labels1b, weights=w, measure=sil_measure)
+    if np.unique(labels1b).size < 2:
+        # A valid membership whose hard assignment has one cluster has no
+        # silhouette: AMS is undefined, like other one-cluster statistics
+        # (TECHNICAL_DEBT R-03; 2026-11-22 integrated audit, M6).
+        return {"stats": {"FPC": FPC, "FPE": FPE, "XBf": XBf, "AMS": float("nan")}}
+    # The weighted silhouette, whether or not weights are given, so that
+    # weights=None equals unit weights (2026-11-22 integrated audit, M5).
+    sil = wcSilhouetteObs(D, labels1b, weights=w, measure="ASWw")
     diffs = []
     ambiguity_bases: list[_PositivePowerBase] = []
     for i in range(N):
@@ -2351,11 +2475,11 @@ def wcClusterQuality(
                 )
 
         # Augment with additional indices not in core
-        internal_idx = compute_internal_indices(D, labels0)
+        internal_idx = compute_internal_indices(D, labels0, weights=w)
         stats_py["DB"] = internal_idx.get("DB", float("nan"))
         stats_py["XB"] = internal_idx.get("XB", float("nan"))
         stats_py["PBM"] = internal_idx.get("PBM", float("nan"))
-        stats_py["Dunn"] = dunn_index(D, labels0)
+        stats_py["Dunn"] = dunn_index(D, labels0, weights=w)
 
         # No non-finite contract call here: wcClusterQuality's guard above
         # routes every non-finite matrix to _pure_public_quality_result, so this
@@ -2386,11 +2510,11 @@ def wcClusterQuality(
         # Augment with additional indices not in numba
         asw_nb = {cluster_levels[int(key) - 1]: float(value) for key, value in asw_nb.items()}
         asw_w_nb = {cluster_levels[int(key) - 1]: float(value) for key, value in asw_w_nb.items()}
-        internal_idx = compute_internal_indices(D, labels0)
+        internal_idx = compute_internal_indices(D, labels0, weights=w)
         stats_nb["DB"] = internal_idx.get("DB", float("nan"))
         stats_nb["XB"] = internal_idx.get("XB", float("nan"))
         stats_nb["PBM"] = internal_idx.get("PBM", float("nan"))
-        stats_nb["Dunn"] = dunn_index(D, labels0)
+        stats_nb["Dunn"] = dunn_index(D, labels0, weights=w)
 
         # As for the compiled branch above: unreachable with a non-finite D.
         return {"stats": stats_nb, "ASW": asw_nb, "ASWw": asw_w_nb}

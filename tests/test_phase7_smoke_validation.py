@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import sys
 from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
@@ -47,16 +48,38 @@ def _load_phase0_parity_script():
     return module
 
 
+def _run_phase0_main_with_restored_interpreter_state(mod, monkeypatch):
+    """Run the phase-0 script's main() without leaking its sys.path edits.
+
+    ``run_r_parity_phase0.py::main()`` prepends the repository root and its
+    ``src`` directory to ``sys.path`` so the script works when invoked from a
+    checkout, and a CLI process exits right after. These tests execute
+    ``main()`` in the suite's own interpreter, so without this guard the
+    insertions survive the test. In the checkout that is invisible because
+    ``tests/conftest.py`` already imports the package from ``src`` for every
+    process; in an installed-artifact staging run it poisons every
+    subsequently spawned process into importing the staged source tree (whose
+    ``_wc_core`` is not built) instead of the installed wheel, which surfaces
+    as one-ulp serial/parallel quality mismatches in later tests. The guard
+    restores ``sys.path`` whatever ``main()`` returns or raises.
+    """
+    saved_path = list(sys.path)
+    stdout = io.StringIO()
+    monkeypatch.setattr("sys.argv", ["run_r_parity_phase0.py", "--json"])
+    try:
+        with redirect_stdout(stdout):
+            exit_code = int(mod.main())
+    finally:
+        sys.path[:] = saved_path
+    return exit_code, stdout.getvalue()
+
+
 def test_phase0_parity_helper_script_emits_json_snapshot(monkeypatch):
     mod = _load_phase0_parity_script()
-    stdout = io.StringIO()
-
-    monkeypatch.setattr("sys.argv", ["run_r_parity_phase0.py", "--json"])
-    with redirect_stdout(stdout):
-        exit_code = int(mod.main())
+    exit_code, captured = _run_phase0_main_with_restored_interpreter_state(mod, monkeypatch)
 
     assert exit_code == 0
-    payload = json.loads(stdout.getvalue())
+    payload = json.loads(captured)
     assert isinstance(payload.get("available"), bool)
     if payload["available"]:
         assert payload["passed"] is True
@@ -72,7 +95,6 @@ def test_phase0_parity_helper_script_emits_json_snapshot(monkeypatch):
 
 def test_phase0_parity_helper_fails_when_the_oracle_is_unavailable(monkeypatch):
     mod = _load_phase0_parity_script()
-    stdout = io.StringIO()
     real_import = mod.importlib.import_module
 
     def fake_import(name):
@@ -92,9 +114,14 @@ def test_phase0_parity_helper_fails_when_the_oracle_is_unavailable(monkeypatch):
         return real_import(name)
 
     monkeypatch.setattr(mod.importlib, "import_module", fake_import)
+    saved_path = list(sys.path)
+    stdout = io.StringIO()
     monkeypatch.setattr("sys.argv", ["run_r_parity_phase0.py", "--json"])
-    with redirect_stdout(stdout):
-        exit_code = int(mod.main())
+    try:
+        with redirect_stdout(stdout):
+            exit_code = int(mod.main())
+    finally:
+        sys.path[:] = saved_path
 
     payload = json.loads(stdout.getvalue())
     assert exit_code != 0
@@ -261,9 +288,10 @@ def test_all_active_documentation_blocks_execute_or_receive_class_specific_valid
         EXECUTABLE_USER_DOC_FILES, work_root=tmp_path / "documentation-examples"
     )
 
-    assert summary.executed_count == 55
+    # 56 since the 2026-11-22 integrated audit (M27) added the membership-mapping example.
+    assert summary.executed_count == 56
     assert summary.expensive_count == 10
     assert summary.display_only_count == 7
     assert summary.shell_setup_count == 6
-    assert summary.validated_count == 78
+    assert summary.validated_count == 79  # +1 with the M27 example (2026-11-22 audit)
     assert summary.documents == tuple(EXECUTABLE_USER_DOC_FILES)
