@@ -8,10 +8,20 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "pyweightedcluster"
-version = "0.2.0"
+version = "0.2.1"
 description = "Python port of WeightedCluster (k-medoids and sequence utilities)"
 readme = "README.md"
 requires-python = ">=3.11"
+# The Python versions whose full test suites have passed (measured 2026-12-07; README.md, "Installation").
+# 3.11 is accepted and has compiled wheels, but there the suite passes only without its qualified_bayesian
+# tests, whose dependency stack needs 3.12.
+# Compiled wheels are also built for 3.15, which no suite has run on yet.
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+]
 license = { text = "GPL-3.0-or-later" }
 authors = [{ name = "WeightedCluster Contributors" }]
 dependencies = [
@@ -27,11 +37,11 @@ dependencies = [
   # The bare version floor is insufficient: behavior-bearing source changed
   # without a version bump. Package initialization therefore verifies the
   # installed source against the checked-in 85-file content commitment for
-  # revision d391c3e4a149916c0c15bf6601d6f760af6286a8, the traminex 0.3.0 release (aggregate SHA-256
-  # ffc8acf80593c5ac095d1109a508d01ee5cc2c8cd01a509c9444b60173bb2e80;
+  # revision 31c0c841dde3a9bf13bc3dfb430cc76d7c3ad9ae, the traminex 0.3.1 release (aggregate SHA-256
+  # a8c7f92fadeb00fe45de3c2c54410a58d5b0b26b217190fa1302debb0f378551;
   # re-pinned 2026-11-07 from 6e76440b, 2026-11-08 to traminex 0.2.1, 0.2.2, then 0.2.3,
-  # 2026-11-23 to revision 5ecc8d89, 2026-12-06 to revision 2a66be25 and 2026-12-07 to
-  # 0.3.0, whose Python sources are those of 2a66be25).
+  # 2026-11-23 to revision 5ecc8d89, 2026-12-06 to revision 2a66be25, 2026-12-07 to 0.3.0
+  # (d391c3e4) and later that day to 0.3.1, which changes two files of traminex/distances/).
   # Editable CI and wheel smoke invoke the same verifier explicitly after an
   # approved TRAMINEX_SOURCE install. See docs/maintainers/README.md for the
   # reviewed manifest-update procedure.
@@ -110,6 +120,20 @@ dev = [
 
 [tool.scikit-build]
 wheel.packages = ["src/weightedcluster"]
+
+# The portable compiled wheels: `cibuildwheel --platform linux` builds in a manylinux_2_28 container, one wheel per
+# CPython below, each repaired by auditwheel (docs/maintainers/README.md, "Portable compiled wheels"). No test step:
+# installing the wheel would make pip resolve the dependency traminex, which is not on PyPI, so the wheels are
+# tested afterwards beside traminex's own wheel.
+[tool.cibuildwheel]
+build = [
+  "cp311-manylinux_x86_64",
+  "cp312-manylinux_x86_64",
+  "cp313-manylinux_x86_64",
+  "cp314-manylinux_x86_64",
+  "cp315-manylinux_x86_64",
+]
+manylinux-x86_64-image = "manylinux_2_28"
 
 [tool.scikit-build.sdist]
 include = ["src/weightedcluster/_traminex_compatibility.json"]

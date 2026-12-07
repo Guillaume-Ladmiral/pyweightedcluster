@@ -13,7 +13,7 @@ Python port of key APIs from the R package `WeightedCluster` (Studer), with R-or
 > convergence plan. Any AI assistant should read [AGENTS.md](AGENTS.md) first.
 
 Release status:
-- Current release: `0.2.0` — see [CHANGELOG.md](CHANGELOG.md) for the full version history
+- Current release: `0.2.1` — see [CHANGELOG.md](CHANGELOG.md) for the full version history
 - The version is single-sourced from `pyproject.toml`; `weightedcluster.__version__` reads installed distribution metadata. Refresh the editable installation after a metadata change.
 - Version strings like `0.2.x`, `0.3.x`, `0.4.x` in archived reports are disowned draft artifacts
 
@@ -197,30 +197,45 @@ rendering.
 pyweightedcluster is not on PyPI, and neither is traminex, which it needs.
 Releases are published on GitHub with their packages and a `SHA256SUMS` file:
 [pyweightedcluster](https://github.com/Guillaume-Ladmiral/pyweightedcluster/releases)
-and [traminex](https://github.com/Guillaume-Ladmiral/traminex/releases). The
-compiled wheel is built for Linux x86-64 and CPython 3.12. Install both packages
-in one command, so that pip takes traminex from its release and never looks for
-that name on PyPI; pip takes the other dependencies from PyPI:
+and [traminex](https://github.com/Guillaume-Ladmiral/traminex/releases). On Linux
+x86-64 with glibc 2.24 or newer, install the compiled wheels of both packages for
+your CPython version, 3.11 to 3.15, in one command, so that pip takes traminex
+from its release and never looks for that name on PyPI; pip takes the other
+dependencies from PyPI. For Python 3.12:
 
 ```bash
 # docs-audit: shell-setup reason="install the published release wheels"
 python -m pip install \
-  https://github.com/Guillaume-Ladmiral/traminex/releases/download/v0.3.0/traminex-0.3.0-py3-none-any.whl \
-  https://github.com/Guillaume-Ladmiral/pyweightedcluster/releases/download/v0.2.0/pyweightedcluster-0.2.0-cp312-cp312-linux_x86_64.whl
+  https://github.com/Guillaume-Ladmiral/traminex/releases/download/v0.3.1/traminex-0.3.1-cp312-cp312-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl \
+  https://github.com/Guillaume-Ladmiral/pyweightedcluster/releases/download/v0.2.1/pyweightedcluster-0.2.1-cp312-cp312-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl
 ```
 
-This release works with traminex 0.3.0: importing `weightedcluster` checks that
+For another version, replace every `cp312` with `cp311`, `cp313`, `cp314` or
+`cp315`; `python --version` shows yours. traminex's compiled wheel adds its
+fast distance backend, which pyweightedcluster's sequence functions then use.
+
+This release works with traminex 0.3.1: importing `weightedcluster` checks that
 the installed traminex Python files are exactly those of that release; with any other
 traminex it issues a warning, and with `WEIGHTEDCLUSTER_TRAMINEX_STRICT=1` it stops
-(see the next section). On another platform or Python version, install
-the source package `pyweightedcluster-0.2.0.tar.gz` from the same release instead
-of the wheel; pip then compiles the C++ extension, which needs a C++ compiler.
+(see the next section). On another platform, install traminex's pure wheel
+`traminex-0.3.1-py3-none-any.whl` and the source package
+`pyweightedcluster-0.2.1.tar.gz` from the same releases instead; pip then compiles
+the C++ extension, which needs a C++ compiler.
 The ICU library that traminex requires is described in traminex's README.
+
+A known limitation, measured on 2026-12-07: in a virtual environment made with
+AlmaLinux 8's Python 3.12, which installs packages under the environment's `lib64`
+folder, a symbolic link to `lib`, importing `weightedcluster` stops with
+`TraminexCompatibilityError` ("traminex package root contains a symlink component"),
+because the import check refuses symbolic links in traminex's installation path.
+Installed with `python -m pip install --user` outside a virtual environment, the
+same wheels import and run there.
 
 ## Installation
 
 Ubuntu 24.04 is the canonical development platform. The package requires Python 3.11 or newer.
-The CI and wheel matrices currently test Python 3.11 and 3.12. The package depends on the local
+The CI and wheel matrices currently test Python 3.11 and 3.12.
+Its full test suite has passed with Python 3.12, 3.13 and 3.14 (measured 2026-12-07); with Python 3.11 it passes without the 83 `qualified_bayesian` tests, as described below. The package depends on the local
 sibling `traminex`, so install that project first:
 
 ```bash
@@ -235,10 +250,10 @@ The metadata requirement `traminex>=0.2.0` is a necessary version floor but is
 insufficient to identify the delegated behavior: traminex source has changed
 while its version remained constant. Every `weightedcluster` import first checks
 the installed provider against the packaged 85-file Python-source commitment
-for reviewed revision `d391c3e4a149916c0c15bf6601d6f760af6286a8` of the sibling checkout, the traminex 0.3.0 release
+for reviewed revision `31c0c841dde3a9bf13bc3dfb430cc76d7c3ad9ae` of the sibling checkout, the traminex 0.3.1 release
 (re-pinned 2026-11-07 from `6e76440b…`, on 2026-11-08 to 0.2.1, 0.2.2, then 0.2.3, on
-2026-11-23 to `5ecc8d89`, on 2026-12-06 to `2a66be25` and on 2026-12-07 to 0.3.0, through
-the reviewed procedure). The 0.2.0 release above carries this commitment. A traminex
+2026-11-23 to `5ecc8d89`, on 2026-12-06 to `2a66be25` and on 2026-12-07 to 0.3.0, then 0.3.1,
+through the reviewed procedure). The 0.2.1 release above carries this commitment. A traminex
 whose version, set of Python sources or source digest differs from the commitment
 (a later revision) is used after a `TraminexCompatibilityWarning`, because the
 family takes the latest traminex as its reference; with the environment variable

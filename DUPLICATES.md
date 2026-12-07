@@ -37,6 +37,35 @@ recommendation. Possible recommendations:
 > See the full step-by-step `MIGRATION_PLAN.md` for the historical execution
 > record.
 
+## 2026-12-07 reviewed manifest update to traminex 0.3.1
+
+The commitment moved from `d391c3e4a149916c0c15bf6601d6f760af6286a8` (traminex 0.3.0) to
+`31c0c841dde3a9bf13bc3dfb430cc76d7c3ad9ae`, the traminex 0.3.1 release (owner-approved brief of 2026-12-07 on portable
+wheels and a fast default). Two files under the sibling's `traminex/` changed: `distances/python_kernels.py`
+(its 19 Numba kernels are compiled with `cache=True`, falling back to plain `njit` where no cache folder is
+writable) and `distances/_rectangular.py` (a comment). The inventory stays 85 paths; the aggregate SHA-256,
+recomputed by the procedure in `docs/maintainers/README.md` (the same code reproduces the former digest), is
+`a8c7f92fadeb00fe45de3c2c54410a58d5b0b26b217190fa1302debb0f378551`; the distribution version moves from 0.3.0 to 0.3.1.
+
+The delta was reviewed and measured:
+
+- **traminex's delta tests.** The 6 test files added or changed since `d391c3e4` pass from the traminex
+  checkout, clean at the new commit, with this project's environment: 72 passed, 5 skipped.
+- **This package's outputs.** The 56 public calls of the 2026-11-23 comparison were run under complete
+  exports of both revisions. 53 are identical and none changes between a result and a refusal. The other 3
+  are the `seqpropclust` property tables, which the comparison flags because it does not count two empty
+  values (NaN) in a mixed-type table as equal, as in the 2026-12-06 review. Cell by cell, treating two
+  NaN as equal, none of their 68,360, 68,360 and 58,680 cells differs.
+- **This package's full suite.** Against the editable checkouts (traminex 0.3.1, this package 0.2.1),
+  before the commit: 2,932 passed in the ordinary run and 2,932 with `WC_PARITY_STRICT=1` and
+  `WEIGHTEDCLUSTER_TRAMINEX_STRICT=1`, with the same 5 warnings as the family check of 2026-12-07 under
+  `d391c3e4`. A first run failed one contract test, which requires the README's sentence on the CI
+  matrices; the draft of this update had replaced it. The sentence stays, and the measured Python
+  versions follow it. No module of this package changed.
+- **Installs.** The sdist and the wheel each ship the JSON commitment, byte for byte. A fresh editable
+  install and an isolated wheel install, each with traminex installed in editable mode from the
+  checkout, pass the verifier.
+
 ## 2026-12-07 reviewed manifest update to traminex 0.3.0 (version only)
 
 The commitment moved from `2a66be25350d32e219e28599b28f6ee2e0781f06` to `d391c3e4a149916c0c15bf6601d6f760af6286a8`, the traminex 0.3.0
@@ -221,11 +250,13 @@ The bare version floor is insufficient to identify delegated behavior:
 source while retaining version 0.0.8. pyweightedcluster now checks a
 symlink-free Python source inventory for the reviewed traminex revision
 recorded in `src/weightedcluster/_traminex_compatibility.json` — since the
-2026-12-07 update above, an 85-file inventory of `d391c3e4a149916c0c15bf6601d6f760af6286a8`
-(traminex 0.3.0) with aggregate SHA-256
-`ffc8acf80593c5ac095d1109a508d01ee5cc2c8cd01a509c9444b60173bb2e80`
-(the same inventory and digest as `2a66be25350d32e219e28599b28f6ee2e0781f06`, the commitment
-from 2026-12-06 until 2026-12-07; from 2026-11-23 until 2026-12-06, the 84-file inventory of `5ecc8d89c57df9496740df906eeb53ada8c85c40`, aggregate SHA-256
+2026-12-07 update to 0.3.1 above, an 85-file inventory of `31c0c841dde3a9bf13bc3dfb430cc76d7c3ad9ae`
+(traminex 0.3.1) with aggregate SHA-256
+`a8c7f92fadeb00fe45de3c2c54410a58d5b0b26b217190fa1302debb0f378551`
+(earlier on 2026-12-07, the same 85 paths at `d391c3e4a149916c0c15bf6601d6f760af6286a8`
+(traminex 0.3.0), aggregate SHA-256
+`ffc8acf80593c5ac095d1109a508d01ee5cc2c8cd01a509c9444b60173bb2e80`, the same inventory and digest
+as `2a66be25350d32e219e28599b28f6ee2e0781f06`, the commitment from 2026-12-06; from 2026-11-23 until 2026-12-06, the 84-file inventory of `5ecc8d89c57df9496740df906eeb53ada8c85c40`, aggregate SHA-256
 `0c59a4fc427960386fda65671f9e3472d5b4b1755622da1dae9ffe66c1a43a35`;
 from 2026-11-08 until 2026-11-23, the 83-file inventory of the 0.2.3 release
 `2cbb3472736d0ccce32a291241983a12b8921122`, aggregate SHA-256

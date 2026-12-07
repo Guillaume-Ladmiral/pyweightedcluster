@@ -1,7 +1,7 @@
 {
   "algorithm": "sha256(sorted(relative-posix-path + NUL + bytes + NUL))",
   "distribution": "traminex",
-  "distribution_version": "0.3.0",
+  "distribution_version": "0.3.1",
   "python_file_count": 85,
   "python_files": [
     "__init__.py",
@@ -91,6 +91,6 @@
     "visualization/utils.py"
   ],
   "schema_version": 1,
-  "source_revision": "d391c3e4a149916c0c15bf6601d6f760af6286a8",
-  "source_tree_sha256": "ffc8acf80593c5ac095d1109a508d01ee5cc2c8cd01a509c9444b60173bb2e80"
+  "source_revision": "31c0c841dde3a9bf13bc3dfb430cc76d7c3ad9ae",
+  "source_tree_sha256": "a8c7f92fadeb00fe45de3c2c54410a58d5b0b26b217190fa1302debb0f378551"
 }

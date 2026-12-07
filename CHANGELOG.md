@@ -7,6 +7,26 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-07
+
+A patch release (owner-approved brief of 2026-12-07 on portable wheels). The functions and their results are
+those of 0.2.0; it works with traminex 0.3.1, and its compiled wheels load on older Linux systems.
+
+- **Portable compiled wheels.** `[tool.cibuildwheel]` in `pyproject.toml` builds one wheel per CPython
+  version, 3.11 to 3.15, in a `manylinux_2_28` container, each repaired by `auditwheel`
+  (`docs/maintainers/README.md`, "Portable compiled wheels"). The 0.2.0 wheel (`linux_x86_64`, built on
+  Ubuntu 24.04) needed glibc 2.34; its compiled core did not load on Debian 11 or AlmaLinux 8, and the
+  package then ran its Python code. The README's "Install a release" installs the compiled wheels of
+  traminex and pyweightedcluster together.
+- **Re-pinned to traminex 0.3.1** (`31c0c841dde3a9bf13bc3dfb430cc76d7c3ad9ae`, 2026-12-07; `DUPLICATES.md`). Two traminex files
+  changed (its Numba kernels are now cached between sessions); the inventory stays 85 files, the digest
+  moves to `a8c7f92fadeb00fe45de3c2c54410a58d5b0b26b217190fa1302debb0f378551`, and the committed version to
+  0.3.1. This package's outputs are unchanged.
+- **Tested Python versions.** The full suite passed with Python 3.12, 3.13 and 3.14; the metadata
+  now lists them in its classifiers, and the README states them beside the CI matrices' 3.11 and
+  3.12. With Python 3.11 the suite passes without its 83 `qualified_bayesian` tests (2,849 passed), whose
+  dependency stack needs 3.12, as the README documents; 3.11 is therefore not among the classifiers.
+
 ## [0.2.0] - 2026-12-07
 
 A minor release, by the maintainer's decision of 2026-12-07. It works with traminex 0.3.0, whose Python
